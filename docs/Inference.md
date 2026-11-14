@@ -120,7 +120,17 @@ for _ in 0 ..< 32 {
 ```
 
 `prefill` folds the prompt and returns the logits of its last token; `step`
-advances by a single token. `RWKVState` holds the WKV state and the
+advances by a single token. Both **continue** `state`: `prefill` appends its
+tokens to whatever `state` has already absorbed, so the second turn of a
+conversation is `prefill(newTurn, state: &state)` (or `generate` with that
+state), not the whole history again. A state of all zeros
+(`RWKVState(cfg:)`, any dtype) or exactly `startState()` is the start of a
+sequence: `prefill` then begins from the attached initial state
+(`base.initialState`) if there is one. Tests hold the continued `prefill`
+against `step` token by token from the same state, and require the start
+states to give bit-identical output to the start path. (Up to and including
+v0.4.0 `prefill` overwrote `state`, so a second turn silently started from
+scratch.) `RWKVState` holds the WKV state and the
 token-shift buffers for every layer — nothing else is needed to continue,
 which is why generation is O(1) in memory per step. A test holds that greedy
 `generate` produces token-for-token the same sequence as this hand-written

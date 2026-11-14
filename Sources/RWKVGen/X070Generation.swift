@@ -26,10 +26,18 @@ import RWKVKernel
 /// `StateFile.saveSnapshot` / `loadSnapshot` (с отпечатком базы, как у
 /// файла начального состояния).
 public struct RWKVState {
-    public var wkv: [MLXArray]        // [nLayer] × [H, D, D]  fp32
-    public var tmixPrev: [MLXArray]   // [nLayer] × [1, D]
-    public var cmixPrev: [MLXArray]   // [nLayer] × [1, D]
+    public var wkv: [MLXArray] { didSet { knownZero = false } }        // [nLayer] × [H, D, D]  fp32
+    public var tmixPrev: [MLXArray] { didSet { knownZero = false } }   // [nLayer] × [1, D]
+    public var cmixPrev: [MLXArray] { didSet { knownZero = false } }   // [nLayer] × [1, D]
     public var vFirst: MLXArray?      // [1, H, D] (устанавливается на слое 0)
+
+    /// Подсказка `prefill`: состояние заведомо из нулей — создано
+    /// `init(cfg:)` и с тех пор не писалось (любая запись в `wkv` / `tmixPrev`
+    /// / `cmixPrev` её снимает). Только ускорение: решают значения
+    /// (`isSequenceStart`), подсказка лишь избавляет от их сверки — одного
+    /// чтения с GPU, а оно стоило 1.6–2.8 мс на префилл 1.5B / 2.9B (14.11).
+    /// `vFirst` не в счёт: он живёт внутри одного шага.
+    var knownZero = false
 
     /// Пустое состояние (нули) для модели заданной геометрии.
     public init(cfg: X070Config, dtype: DType = .bfloat16) {
@@ -38,6 +46,7 @@ public struct RWKVState {
         tmixPrev = (0 ..< cfg.nLayer).map { _ in MLXArray.zeros([1, E], dtype: dtype) }
         cmixPrev = (0 ..< cfg.nLayer).map { _ in MLXArray.zeros([1, E], dtype: dtype) }
         vFirst = nil
+        knownZero = true
     }
 
     /// Состояние из батчевого — строка `row` батча.
@@ -336,22 +345,69 @@ extension X070Backbone {
     /// модели. Рекуррентный вариант остался как `prefillRecurrent` и служит
     /// эталоном.
     ///
-    /// Состояние ПЕРЕЗАПИСЫВАЕТСЯ, а не продолжается: параллельный путь умеет
-    /// продолжать с состояния, но `RWKVState` пришлось бы для этого собирать
-    /// обратно в батчевый, и молчаливое несовпадение раскладок здесь стоило бы
-    /// дороже, чем отсутствие возможности. Продолжение с готового состояния —
-    /// это `step`.
+    /// **Состояние ПРОДОЛЖАЕТСЯ** (14.11): `ids` дописываются к тому, что
+    /// `state` уже поглотил, — второй ход диалога, снимок, состояние после
+    /// `generate` или `step`. Параллельный проход получает состояние входом
+    /// (`asBatchState()`) — тот же путь, на котором реранкер продолжает с
+    /// префикс-кэша. Начало последовательности — состояние из ОДНИХ НУЛЕЙ
+    /// (`RWKVState(cfg:)` в любом типе) либо РОВНО `startState()`: с него
+    /// проход идёт, как шёл всегда, — с подключённого начального состояния
+    /// (`initialState`), если оно есть, иначе с нулей; выход побитно прежний.
+    /// Второе условие не косметика: `startState()` хранит сдвиги в типе
+    /// весов, а прямой путь берёт их fp32, и на `.rwkvq` (fp16-счёт поверх
+    /// не-fp16 нормировок) продолжение с `startState()` расходится с прямым
+    /// путём на 5e-4 в логитах; собранный префилл — ещё и иначе слит.
+    /// Признак — сами значения, а не флаг: два состояния с одинаковыми
+    /// числами продолжаются одинаково, в том числе прочитанные из файла.
+    /// Цена — одна сверка состояния (одно чтение с GPU).
+    ///
+    /// До 14.11 `state` здесь ПЕРЕЗАПИСЫВАЛСЯ: второй ход через `generate`
+    /// считался с нуля по одной новой реплике, история молча терялась
+    /// (тест сравнивал путь сам с собой и был зелёным). Гейт —
+    /// `PrefillContinuationTests`: продолжение против `step` по шагам.
+    ///
+    /// Собранный префилл (`useCompiledPrefill`) — только для начала
+    /// последовательности; продолжение идёт обычным параллельным проходом.
     public func prefill(_ ids: [Int], state: inout RWKVState) -> MLXArray {
         precondition(!ids.isEmpty, "prefill: пустой промпт")
         let idsArray = MLXArray(ids.map { Int32($0) }, [1, ids.count])
-        if useCompiledPrefill, ids.count >= compiledPrefillMinTokens,
+        let atStart = isSequenceStart(state)
+        if atStart, useCompiledPrefill, ids.count >= compiledPrefillMinTokens,
            trainLayers.isEmpty, !useBlockCheckpoint, stepIsCompilable {
             return prefillCompiled(idsArray, state: &state)
         }
-        let (lnOut, batch) = bodyWithState(idsArray)
+        let (lnOut, batch) = bodyWithState(idsArray, state: atStart ? nil : state.asBatchState())
         state = RWKVState(batch)
         let last = lnOut[0, ids.count - 1].reshaped([1, cfg.nEmbd])
         return pj(last, "head.weight").reshaped([cfg.vocab])
+    }
+
+    /// Начало последовательности для `prefill`: одни нули либо ровно
+    /// `startState()` при действующем подключённом состоянии (внутри
+    /// `withoutInitialState` подключённое не действует — там начало только
+    /// нули). Одно чтение с GPU на обе сверки. NaN началом не считается:
+    /// испорченное состояние продолжается и портит выход, а не подменяется
+    /// молча стартом (тест `testNaNStateIsNotTreatedAsStart`).
+    func isSequenceStart(_ s: RWKVState) -> Bool {
+        precondition(s.wkv.count == cfg.nLayer && s.tmixPrev.count == cfg.nLayer
+                     && s.cmixPrev.count == cfg.nLayer,
+                     "состояние на \(s.wkv.count) слоёв, модель на \(cfg.nLayer)")
+        if s.knownZero { return true }
+        let parts = s.wkv + s.tmixPrev + s.cmixPrev
+        func nonZero(_ xs: [MLXArray]) -> MLXArray {
+            // число элементов «не нуль»: NaN != 0, так что NaN нулём не сочтётся
+            MLX.stacked(xs.map { MLX.sum($0 .!= MLXArray(Float(0)).asType($0.dtype)).asType(.float32) }).sum()
+        }
+        var checks = [nonZero(parts)]
+        if initialLayers != nil, !initialStateSuspended {
+            let st = startState()
+            let ref = st.wkv + st.tmixPrev + st.cmixPrev
+            checks.append(MLX.stacked(zip(parts, ref).map { a, b in
+                a.dtype == b.dtype && a.shape == b.shape
+                    ? MLX.sum(a .!= b).asType(.float32) : MLXArray(Float(1))
+            }).sum())
+        }
+        return MLX.stacked(checks).min().item(Float.self) == 0
     }
 
     /// Префилл через `compile`: граф параллельного прохода трассируется один

@@ -148,6 +148,9 @@ public extension X070Backbone {
     /// Состояние для ПОШАГОВОГО декода с самого начала: подключённое либо
     /// нули. (`prefill` стартует с подключённого сам — он идёт параллельным
     /// проходом; это нужно тому, кто декодирует `step` с пустого места.)
+    /// `prefill` считает ровно это состояние началом последовательности, как
+    /// и нули, — продолжения с него нет, выход побитно тот же, что с нулей.
+    /// (`isSequenceStart`.)
     func startState() -> RWKVState {
         let dtype = weight("ln0.weight").dtype
         guard let s = initialState else { return RWKVState(cfg: cfg, dtype: dtype) }

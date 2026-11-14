@@ -99,12 +99,22 @@ final class StateSnapshotTests: XCTestCase {
 
     /// Снимок после `generate` (многоходовый диалог): следующий ход с
     /// прочитанного снимка — те же токены и текст, что в той же сессии.
+    ///
+    /// До 14.11 тест сравнивал путь сам с собой: и «та же сессия», и «со
+    /// снимка» шли через prefill, который состояние перезаписывал, — оба
+    /// второго хода считались с нуля и совпадали. Теперь «та же сессия»
+    /// сверяется с эталоном по шагам (`step` по реплике и выданным токенам
+    /// с состояния первого хода), а старт с нуля обязан от него отстоять.
     func testGenerateResumesFromSnapshot() throws {
         let path = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Develop/SwiftRWKV/.testdata/rwkv_vocab_v20230424.txt").path
         try XCTSkipUnless(FileManager.default.fileExists(atPath: path), "нет словаря World")
         let tok = try XCTUnwrap(WorldTokenizer(vocabURL: URL(fileURLWithPath: path)))
-        let bb = model(.bfloat16)
+        // bf16 — как было; fp32 — ради эталона по шагам: в bf16 шум
+        // «параллельный против рекуррентного» к концу хода (7e-3 по wkv)
+        // того же порядка, что след первого хода в крошечной модели
+        for dt in [DType.bfloat16, .float32] {
+        let bb = model(dt)
         for pipelined in [true, false] {
             let cfg = GenerationConfig(maxTokens: 12, sampling: SamplingConfig(temperature: 0.9, topK: 20, seed: 5),
                                        pipelined: pipelined)
@@ -112,11 +122,27 @@ final class StateSnapshotTests: XCTestCase {
             _ = bb.generate(prompt: prompt, config: cfg, tokenizer: tok, state: &s)
             let url = tmp(); defer { try? FileManager.default.removeItem(at: url) }
             try StateFile.saveSnapshot(s, base: bb, to: url)
+            let s1 = s
             let ref = bb.generate(prompt: more, config: cfg, tokenizer: tok, state: &s)
             var r = try StateFile.loadSnapshot(url, base: bb).state
             let got = bb.generate(prompt: more, config: cfg, tokenizer: tok, state: &r)
             XCTAssertEqual(got.tokens, ref.tokens, "pipelined \(pipelined): второй ход со снимка — другие токены")
             XCTAssertTrue(sameState(r, s))
+
+            // эталон по шагам: второй ход продолжает первый, а не начинается с нуля
+            guard dt == .float32 else { continue }
+            func farthest(_ a: RWKVState, _ b: RWKVState) -> Float {
+                zip(a.wkv, b.wkv).map { x, y in
+                    MLX.abs(x - y).max().item(Float.self) / max(MLX.abs(y).max().item(Float.self), 1e-30)
+                }.max()!
+            }
+            var cont = s1, cold = RWKVState(cfg: bb.cfg)
+            _ = roll(bb, &cont, more + ref.tokens)
+            _ = roll(bb, &cold, more + ref.tokens)
+            let dCont = farthest(s, cont), dCold = farthest(cold, cont)
+            XCTAssertLessThan(dCont, 1e-4, "pipelined \(pipelined): второй ход разошёлся с шагами от первого")
+            XCTAssertGreaterThan(dCold, 5 * 1e-4, "pipelined \(pipelined): с нуля неотличимо — сверка ничего не различает")
+        }
         }
     }
 
