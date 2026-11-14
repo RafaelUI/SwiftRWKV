@@ -89,7 +89,7 @@ Swift Package Manager:
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/RafaelUI/SwiftRWKV", from: "0.4.0"),
+    .package(url: "https://github.com/RafaelUI/SwiftRWKV", from: "0.4.1"),
 ],
 targets: [
     .target(name: "YourApp", dependencies: [
@@ -107,8 +107,18 @@ Or in Xcode: **File → Add Package Dependencies…** → paste the repo URL.
 CI builds the library, executables and tests on a clean machine with Xcode 26.3
 (Swift 6.2); development is on newer Xcode. Tests need Apple Silicon with Metal.
 
-The latest tag is `0.4.0`. Changes since `0.3.0` that need attention when
-upgrading:
+The latest tag is `0.4.1`. It fixes one behaviour of `0.4.0`:
+
+- **`prefill` continues the state it is given** (and so does
+  `generate(…, state:)`). Up to `0.4.0` it overwrote `state`, so a second
+  conversation turn started from scratch and the history was silently lost.
+  A state of all zeros (`RWKVState(cfg:)`) or exactly `startState()` is the
+  start of a sequence and gives bit-identical output to `0.4.0`; code that
+  creates a fresh state per request is unaffected. Code that reused one state
+  across unrelated prompts and relied on the overwrite must now start from a
+  fresh state. See `docs/Inference.md`.
+
+Changes since `0.3.0` that need attention when upgrading:
 
 - **The WKV output is cast to the compute type by default on a dense base**
   (`castWKVOutputToComputeDType`; on the `.rwkvq` norm path it stays off):
