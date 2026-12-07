@@ -569,13 +569,53 @@ func doc_Inference_4() throws {
             vocabURL: URL(fileURLWithPath: "rwkv_vocab_v20230424.txt")) else {
         fatalError("cannot read vocabulary")
     }
+    base.enableLowMemoryMode(chunkTokens: 512)   // chunks + a 256 MB MLX buffer cache
+    let cache = PrefixStateCache(capacity: 8)
+
+    func reply(_ history: String, _ question: String) -> String {
+        let head = tok.encode(history + "User: \(question)\n\n")
+        let ids = tok.encode(history + "User: \(question)\n\nAssistant:")
+        // a snapshot only where the shorter text tokenizes to a prefix
+        let points = ids.starts(with: head) ? [head.count] : []
+        var state = RWKVState(cfg: base.cfg)
+        let done = base.resume(ids, from: cache, checkpoints: points, state: &state)
+        return base.generate(prompt: Array(ids[done...]),
+                             config: GenerationConfig(maxTokens: 64, stopStrings: ["\n\n"]),
+                             tokenizer: tok, state: &state).text
+    }
+    let a1 = reply("", "hi")
+    let a2 = reply("User: hi\n\nAssistant:\(a1)\n\n", "and then?")   // reads only a1 and the new turn
+    print(a2)
+}
+
+func doc_Inference_5() throws {
+    func loadBackbone(_ path: String) throws -> X070Backbone {
+        let url = URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
+        let weights = try loadArrays(url: url)
+        // Geometry is derived from weight shapes. There is simply no
+        // configuration here that could be specified incorrectly.
+        let nLayer = weights.keys.compactMap { k -> Int? in
+            guard k.hasPrefix("blocks.") else { return nil }
+            return Int(k.split(separator: ".")[1])
+        }.max().map { $0 + 1 } ?? 0
+        let cfg = X070Config(nLayer: nLayer,
+                             nEmbd: weights["ln_out.weight"]!.shape[0],
+                             headSize: weights["blocks.0.tmix.k_k"]!.shape[1],
+                             vocab: weights["head.weight"]!.shape[0])
+        return X070Backbone(weights: weights, cfg: cfg)
+    }
+    let base = try loadBackbone("~/models/world_0.1b_x070.safetensors")
+    guard let tok = WorldTokenizer(
+            vocabURL: URL(fileURLWithPath: "rwkv_vocab_v20230424.txt")) else {
+        fatalError("cannot read vocabulary")
+    }
     let results = base.generateBatch(prompts: ["The capital of France is", "Two plus two is"],
                                      config: GenerationConfig(maxTokens: 32, stopTokens: [0]),
                                      tokenizer: tok)
     for r in results { print(r.text, r.stopReason) }
 }
 
-func doc_Inference_5() throws {
+func doc_Inference_6() throws {
     func loadBackbone(_ path: String) throws -> X070Backbone {
         let url = URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
         let weights = try loadArrays(url: url)
@@ -608,7 +648,7 @@ func doc_Inference_5() throws {
     }
 }
 
-func doc_Inference_6() throws {
+func doc_Inference_7() throws {
     func loadBackbone(_ path: String) throws -> X070Backbone {
         let url = URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
         let weights = try loadArrays(url: url)
@@ -640,7 +680,7 @@ func doc_Inference_6() throws {
     print(cosineSimilarity(query, vectors).shape)
 }
 
-func doc_Inference_7() throws {
+func doc_Inference_8() throws {
     func loadBackbone(_ path: String) throws -> X070Backbone {
         let url = URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
         let weights = try loadArrays(url: url)
@@ -661,7 +701,7 @@ func doc_Inference_7() throws {
     print(model.prefill([1, 2, 3], state: &st).shape)
 }
 
-func doc_Inference_8() throws {
+func doc_Inference_9() throws {
     func loadBackbone(_ path: String) throws -> X070Backbone {
         let url = URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
         let weights = try loadArrays(url: url)
@@ -695,7 +735,7 @@ func doc_Inference_8() throws {
     base.detachRwkvq()   // only meaningful with dropDenseWeights: false
 }
 
-func doc_Inference_9() throws {
+func doc_Inference_10() throws {
     func loadBackbone(_ path: String) throws -> X070Backbone {
         let url = URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
         let weights = try loadArrays(url: url)

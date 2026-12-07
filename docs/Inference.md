@@ -333,6 +333,89 @@ a snapshot of a prompt and a folded prompt are one object. What is not in the
 file: sampler settings and the penalty history, which `generate` starts afresh
 on every call anyway.
 
+### Long prompts and chats: chunked prefill and a prefix cache
+
+`prefill` reads the prompt in one parallel pass, and that pass holds the
+intermediate arrays of every token at once: peak memory grows linearly with
+the prompt (2.9B `.rwkvq`: about 0.7 MB per token on top of a constant
+~0.4 GB; a 4096-token prompt adds 3.7 GB). `prefillChunkTokens` bounds it:
+a longer prompt is read in chunks of that length, the last one holding the
+remainder (1400 tokens at 512 are 512 + 512 + 376). In this mode every layer
+is also evaluated before the next one is built — on a quantised base the
+dense copies of several layers' matrices would otherwise be alive at once,
+which is the constant ~0.4 GB — and compiled prefill is not used. The model
+does not change — the whole state (WKV matrices and both token shifts)
+crosses every boundary, there is no window — only the rounding order does.
+
+Measured on 2.9B `.rwkvq`, a 2048-token prompt, separate processes, no swap:
+
+| chunk | peak over weights | prefill speed |
+|---|---|---|
+| whole (`0`, default) | +2.10 GB | 400 tok/s |
+| 512 | +0.66 GB | 369 tok/s |
+| 256 | +0.41 GB | 346–361 tok/s |
+| 128 | +0.28 GB | 320 tok/s |
+
+The peak no longer depends on the prompt (4096 tokens at 256: +0.41 GB too). A
+16-token prompt peaks at +0.15 GB in this mode against +0.42 GB in one pass,
+and takes ~20 ms longer (one wait per layer). Logits differ from the whole pass by 3–4e-4 relative (fp16; KL ~1e-6),
+and 200 greedy tokens were identical for every chunk size from 16 to 1024.
+
+A chat rebuilds its prompt every turn — history plus the new message — and
+without help reads the whole history again each time. A recurrent state
+cannot be rewound, so `PrefixStateCache` keeps snapshots at points the next
+prompt will repeat (typically the end of the history, before the assistant's
+turn); `resume` restores the longest snapshot whose tokens are a prefix of the
+new prompt, reads on to the requested checkpoints storing snapshots there, and
+returns how many tokens the state has absorbed:
+
+```swift
+let base = try loadBackbone("~/models/world_0.1b_x070.safetensors")
+guard let tok = WorldTokenizer(
+        vocabURL: URL(fileURLWithPath: "rwkv_vocab_v20230424.txt")) else {
+    fatalError("cannot read vocabulary")
+}
+base.enableLowMemoryMode(chunkTokens: 512)   // chunks + a 256 MB MLX buffer cache
+let cache = PrefixStateCache(capacity: 8)
+
+func reply(_ history: String, _ question: String) -> String {
+    let head = tok.encode(history + "User: \(question)\n\n")
+    let ids = tok.encode(history + "User: \(question)\n\nAssistant:")
+    // a snapshot only where the shorter text tokenizes to a prefix
+    let points = ids.starts(with: head) ? [head.count] : []
+    var state = RWKVState(cfg: base.cfg)
+    let done = base.resume(ids, from: cache, checkpoints: points, state: &state)
+    return base.generate(prompt: Array(ids[done...]),
+                         config: GenerationConfig(maxTokens: 64, stopStrings: ["\n\n"]),
+                         tokenizer: tok, state: &state).text
+}
+let a1 = reply("", "hi")
+let a2 = reply("User: hi\n\nAssistant:\(a1)\n\n", "and then?")   // reads only a1 and the new turn
+print(a2)
+```
+
+`enableLowMemoryMode(chunkTokens:bufferCacheLimit:)` sets the chunk and caps
+MLX's buffer cache (256 MB by default). Freed MLX buffers otherwise stay in
+the cache until `Memory.clearCache()`, so the prefill peak stays in the
+process for the whole reply: after a 2048-token prompt and 64 decode steps
+on 2.9B the process held 4577 MB uncapped and 2495 MB at 256 MB, with the
+same decode speed (37–39 tok/s). The cap is process-wide — MLX has one
+buffer cache — and the previous value is returned so it can be restored.
+
+The cache is a class and is thread-safe: lookups and stores are serialised,
+the prefill between checkpoints runs outside the lock, so one cache can be
+shared by several tasks. That is about the cache, not the model: one
+generation per backbone at a time, as before. Stored snapshots are
+evaluated, not lazy graphs.
+
+Prefixes are compared as tokens, not strings: the World tokenizer is greedy
+longest-match, and a token may straddle the boundary of two strings. A
+snapshot is a copy of references, not of data, and weighs what the state does
+(2.9B: about 21 MB). It is valid only for the model object it was taken on and
+in that configuration: changing weights, adapters, the attached initial state
+or kernels makes earlier snapshots invisible, and they are dropped on the next
+store.
+
 ### Batched decode (opt-in)
 
 Several independent generations can share one pass per token:
