@@ -89,7 +89,7 @@ Swift Package Manager:
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/RafaelUI/SwiftRWKV", from: "0.4.1"),
+    .package(url: "https://github.com/RafaelUI/SwiftRWKV", from: "0.4.2"),
 ],
 targets: [
     .target(name: "YourApp", dependencies: [
@@ -107,7 +107,24 @@ Or in Xcode: **File → Add Package Dependencies…** → paste the repo URL.
 CI builds the library, executables and tests on a clean machine with Xcode 26.3
 (Swift 6.2); development is on newer Xcode. Tests need Apple Silicon with Metal.
 
-The latest tag is `0.4.1`. It fixes one behaviour of `0.4.0`:
+The latest tag is `0.4.2`. It adds, without changing default behaviour
+(outputs are bit-identical to `0.4.1` unless you opt in):
+
+- **Chunked prefill with a per-layer barrier** (`prefillChunkTokens`):
+  peak memory no longer grows with the prompt. On 2.9B `.rwkvq` a
+  2048-token prompt in one pass adds 2.1 GB; in 256-token chunks it adds
+  0.41 GB, the same as for 4096 tokens, at −10 % prefill speed. The model
+  does not change (logits move by rounding, ~4e-4 relative in fp16).
+- **`enableLowMemoryMode(chunkTokens:bufferCacheLimit:)`**: chunks plus a cap
+  on MLX's buffer cache (process-wide, 256 MB by default), so the prefill peak
+  does not stay in the process for the whole reply.
+- **`PrefixStateCache` and `resume(_:from:checkpoints:state:)`**: snapshots of
+  the state at token prefixes, so a chat turn reads only what is new instead
+  of the whole history. The cache is thread-safe.
+
+See "Long prompts and chats" in `docs/Inference.md`.
+
+`0.4.1` fixed one behaviour of `0.4.0`:
 
 - **`prefill` continues the state it is given** (and so does
   `generate(…, state:)`). Up to `0.4.0` it overwrote `state`, so a second
