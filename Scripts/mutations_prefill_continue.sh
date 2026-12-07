@@ -10,7 +10,7 @@ FILTER="${1:-PrefillContinuationTests|StateSnapshotTests|PrefillTests}"
 run() { local d="$1"; shift; printf '%-60s ' "$d"; "$M" "$@" --filter "$FILTER"; }
 
 run "состояние не идёт в проход (перезапись, как до 14.11)" \
-    "$XG" 'state: atStart ? nil : state.asBatchState())' 'state: nil)'
+    "$XG" 'state: atStart ? nil : state.asBatchState(),' 'state: nil,'
 run "начало — всегда" \
     "$XG" 'return MLX.stacked(checks).min().item(Float.self) == 0' 'return true'
 run "начало — никогда" \
@@ -24,7 +24,7 @@ run "NaN считается нулём" \
 run "сверка с нулём — только матрицы WKV" \
     "$XG" 'let parts = s.wkv + s.tmixPrev + s.cmixPrev' 'let parts = s.wkv'
 run "собранный префилл и при продолжении" \
-    "$XG" 'if atStart, useCompiledPrefill, ids.count >= compiledPrefillMinTokens,' 'if useCompiledPrefill, ids.count >= compiledPrefillMinTokens,'
+    "$XG" 'if atStart, !lowMemory, useCompiledPrefill,' 'if !lowMemory, useCompiledPrefill,'
 run "в продолжение сдвиги tmix не доходят" \
     "$XG" '                               tmix: tmixPrev.map { $0.expandedDimensions(axis: 0) },' '                               tmix: tmixPrev.map { $0.expandedDimensions(axis: 0) * 0 },'
 # подсказка knownZero (только ускорение): запись обязана её снимать, ставится только в init(cfg:)

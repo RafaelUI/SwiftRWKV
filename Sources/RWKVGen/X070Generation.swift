@@ -368,15 +368,46 @@ extension X070Backbone {
     ///
     /// Собранный префилл (`useCompiledPrefill`) — только для начала
     /// последовательности; продолжение идёт обычным параллельным проходом.
+    ///
+    /// **Нарезка** (`prefillChunkTokens` > 0): промпт длиннее куска идёт
+    /// кусками, последний — остатком. Начало сверяется один раз, по первому
+    /// куску; остальные — продолжение того, что поглотили предыдущие.
+    /// Логиты промежуточных кусков не нужны и не считаются — голова висит в
+    /// графе невычисленной.
+    ///
+    /// Явного `eval` между кусками НЕТ, и это замер, а не забывчивость: граф
+    /// MLX вычисляется в глубину, кусок за куском, и промежуточные массивы
+    /// куска уходят раньше, чем начнётся следующий. 2.9B `.rwkvq`, T=4096,
+    /// два круга вперемежку: с `state.eval()` после куска и без — пик тот
+    /// же (+765 / +1140 МБ при кусках 256 / 512), без него на ~1% быстрее
+    /// (нет ожидания GPU). Свойство держит тест пика памяти, а не строчка.
     public func prefill(_ ids: [Int], state: inout RWKVState) -> MLXArray {
         precondition(!ids.isEmpty, "prefill: пустой промпт")
+        let n = prefillChunkTokens
+        guard n > 0, ids.count > n else {
+            return prefillPart(ids, state: &state, atStart: isSequenceStart(state))
+        }
+        var start = 0
+        var atStart = isSequenceStart(state)
+        while ids.count - start > n {
+            _ = prefillPart(Array(ids[start ..< start + n]), state: &state, atStart: atStart)
+            atStart = false
+            start += n
+        }
+        return prefillPart(Array(ids[start...]), state: &state, atStart: atStart)
+    }
+
+    /// Один проход `prefill` без нарезки: с начала последовательности либо
+    /// продолжением `state`.
+    private func prefillPart(_ ids: [Int], state: inout RWKVState, atStart: Bool) -> MLXArray {
         let idsArray = MLXArray(ids.map { Int32($0) }, [1, ids.count])
-        let atStart = isSequenceStart(state)
-        if atStart, useCompiledPrefill, ids.count >= compiledPrefillMinTokens,
+        let lowMemory = prefillChunkTokens > 0      // барьер по слоям, см. prefillChunkTokens
+        if atStart, !lowMemory, useCompiledPrefill, ids.count >= compiledPrefillMinTokens,
            trainLayers.isEmpty, !useBlockCheckpoint, stepIsCompilable {
             return prefillCompiled(idsArray, state: &state)
         }
-        let (lnOut, batch) = bodyWithState(idsArray, state: atStart ? nil : state.asBatchState())
+        let (lnOut, batch) = bodyWithState(idsArray, state: atStart ? nil : state.asBatchState(),
+                                           mask: nil, endIdx: nil, evalEachLayer: lowMemory)
         state = RWKVState(batch)
         let last = lnOut[0, ids.count - 1].reshaped([1, cfg.nEmbd])
         return pj(last, "head.weight").reshaped([cfg.vocab])
