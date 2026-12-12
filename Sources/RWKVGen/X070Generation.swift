@@ -280,7 +280,7 @@ extension X070Backbone {
 
         var ww = lin(tanh(lin(xw, gg(p+"w_lora_A.weight"))),
                          gg(p+"w_lora_B.weight"), gg(p+"w_lora_B.bias"))
-        ww = exp(-0.606531 * sigmoid(ww.asType(.float32))).asType(x.dtype).reshaped([H, S])
+        ww = wkv7Decay(ww, wkvDecay, dtype: x.dtype).reshaped([H, S])
 
         let kk = l2normLast(k0 * gg(p+"k_k"))
         let k = k0 * (1.0 + (a - 1.0) * gg(p+"k_a"))

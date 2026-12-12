@@ -23,11 +23,43 @@ import MLXFast
 private var ckptFwdCache: [String: MLXFastKernel] = [:]
 private var ckptBwdCache: [String: MLXFastKernel] = [:]
 
-private func ckptFwdKernel(H: Int, T: Int) -> MLXFastKernel {
-    let key = "\(H)_\(T)"
+// ── Затухание w из СЫРОГО значения внутри ядра (12.12, порт W_IN_KERNEL из
+// rwkv-metal 0.5.0) ───────────────────────────────────────────────────────
+//
+// При wRaw вход `w` — значение ДО активации (w0 + B(tanh(A(xw))) в x070),
+// ядро само считает w = exp(−e^−½·σ(raw)) в fp32, а обратное ядро отдаёт
+// градиент по сырому значению (dw · dw/draw). Формула сигмоиды — как в MLX
+// (backend/metal/kernels/unary_ops.h, Sigmoid; библиотека MLX собрана с
+// -fno-fast-math, поэтому exp — precise): прямой проход ПОБИТНО совпадает с
+// w в fp32, посчитанным операциями MLX (`wkv7Decay` в RWKVGen). Зачем — без
+// промежуточных fp32-тензоров σ и exp [B,T,H,S], которые автоград держит до
+// обратного прохода. Паддинг сырым значением — `WKV7_W_RAW_PAD`.
+
+/// Сырое значение затухания для пад-позиций: σ(−60) ≈ 9e-27, w = exp(−5e-27) =
+/// 1.0f ровно (состояние не затухает, h_prev = h/1 точно), производная ~1e-27.
+public let WKV7_W_RAW_PAD: Float = -60
+
+private let wkvDecayHelpers = """
+inline float wkv_sig(float x) {
+    float y = 1.0f / (1.0f + metal::precise::exp(metal::abs(x)));
+    return (x < 0.0f) ? y : 1.0f - y;
+}
+inline float wkv_decay(float x) { return metal::precise::exp(-0.606531f * wkv_sig(x)); }
+"""
+
+/// Подстановка ровно одного вхождения: правка исходника ядра не должна молча
+/// промахнуться (иначе ядро с сырым w стало бы обычным).
+private func sub1(_ src: String, _ old: String, _ new: String) -> String {
+    let n = src.components(separatedBy: old).count - 1
+    precondition(n == 1, "подстрока ядра встречается \(n) раз(а), нужна одна: \(old)")
+    return src.replacingOccurrences(of: old, with: new)
+}
+
+private func ckptFwdKernel(H: Int, T: Int, wRaw: Bool) -> MLXFastKernel {
+    let key = "\(H)_\(T)" + (wRaw ? "_wraw" : "")
     if let k = ckptFwdCache[key] { return k }
     let N = T / WKV7_CHUNK
-    let header = """
+    var header = """
     constant uint HEAD_SIZE_C = \(WKV7_HEAD_SIZE);
     constant uint T_C         = \(T);
     constant uint CHUNK_C     = \(WKV7_CHUNK);
@@ -46,7 +78,7 @@ private func ckptFwdKernel(H: Int, T: Int) -> MLXFastKernel {
     // см. NEXT_SESSION.
     // Память threadgroup: 5 × 64 float = 1280 байт (Metal считает вдвое —
     // 2560 при пределе 32768).
-    let source = """
+    var source = """
         uint dv  = thread_position_in_threadgroup.y;
         uint bhi = threadgroup_position_in_grid.x;
         uint bi  = bhi / H_C, hi = bhi % H_C;
@@ -86,8 +118,12 @@ private func ckptFwdKernel(H: Int, T: Int) -> MLXFastKernel {
         }
         for (uint dk=0; dk<HEAD_SIZE_C; dk++) h_out[hb+dk] = h_row[dk];
     """
+    if wRaw {
+        source = sub1(source, "w_sh[dv]=w[base+dv];", "w_sh[dv]=wkv_decay(w[base+dv]);")
+        header += wkvDecayHelpers
+    }
     let kern = MLXFast.metalKernel(
-        name: "wkv7_ckpt_fwd_H\(H)_T\(T)",
+        name: "wkv7_ckpt_fwd_H\(H)_T\(T)" + (wRaw ? "_wraw" : ""),
         inputNames: ["r","w","k","v","a","b","h_in"],
         outputNames: ["out","h_out","sa_out","h_checkpoints"],
         source: source, header: header
@@ -96,11 +132,11 @@ private func ckptFwdKernel(H: Int, T: Int) -> MLXFastKernel {
     return kern
 }
 
-private func ckptBwdKernel(H: Int, T: Int) -> MLXFastKernel {
-    let key = "\(H)_\(T)"
+private func ckptBwdKernel(H: Int, T: Int, wRaw: Bool) -> MLXFastKernel {
+    let key = "\(H)_\(T)" + (wRaw ? "_wraw" : "")
     if let k = ckptBwdCache[key] { return k }
     let N = T / WKV7_CHUNK
-    let header = """
+    var header = """
     constant uint HEAD_SIZE_C = \(WKV7_HEAD_SIZE);
     constant uint T_C         = \(T);
     constant uint CHUNK_C     = \(WKV7_CHUNK);
@@ -126,7 +162,7 @@ private func ckptBwdKernel(H: Int, T: Int) -> MLXFastKernel {
     // Значения и порядок операций те же, поэтому выход ПОБИТНО прежний
     // (сверено снимком до и после на четырёх формах). Заодно ушли два
     // барьера на шаг.
-    let source = """
+    var source = """
         uint dv = thread_position_in_threadgroup.x;
         uint bhi = threadgroup_position_in_grid.x;
         uint bi = bhi / H_C, hi = bhi % H_C;
@@ -194,8 +230,20 @@ private func ckptBwdKernel(H: Int, T: Int) -> MLXFastKernel {
         }
         for (uint dk=0; dk<HEAD_SIZE_C; dk++) dh_in_out[hb+dk] = C_row[dk];
     """
+    if wRaw {
+        // Общих копий входов здесь нет (см. выше): w читается в двух местах — оба
+        // через ту же wkv_decay, что в прямом ядре (те же биты, иначе
+        // реконструкция h_prev = (h − …)/w разойдётся); множитель цепного правила
+        // dw/draw = −0.606531·w·σ(1−σ) — у строки dv.
+        source = sub1(source, "/w[base+dk];", "/wkv_decay(w[base+dk]);")
+        source = sub1(source, "C_row[dk]*w[base+dk] +", "C_row[dk]*wkv_decay(w[base+dk]) +")
+        source = sub1(source, "dw_out[base+dv] = dw_val;",
+                      "float _s = wkv_sig(w[base+dv]); float _w = metal::precise::exp(-0.606531f * _s); "
+                      + "dw_out[base+dv] = dw_val * (-0.606531f * _w * (_s * (1.0f - _s)));")
+        header += wkvDecayHelpers
+    }
     let kern = MLXFast.metalKernel(
-        name: "wkv7_ckpt_bwd_H\(H)_T\(T)",
+        name: "wkv7_ckpt_bwd_H\(H)_T\(T)" + (wRaw ? "_wraw" : ""),
         inputNames: ["r","w","k","v","a","b","h_ckpts","sa_fwd","d_out","d_h_out"],
         outputNames: ["dr_out","dw_out","dk_out","dv_out","da_out","db_out","dh_in_out"],
         source: source, header: header
@@ -231,11 +279,11 @@ private func dot4(_ dst: String, _ a: (String) -> String, _ b: (String) -> Strin
 ///
 /// Математика та же, порядок сложения другой: с прежним ядром сходится до
 /// ~1e-5 (fp32). Память threadgroup: 9 × 64 float = 2304 байта.
-private func ckptBwdKernelV2(H: Int, T: Int) -> MLXFastKernel {
-    let key = "\(H)_\(T)"
+private func ckptBwdKernelV2(H: Int, T: Int, wRaw: Bool) -> MLXFastKernel {
+    let key = "\(H)_\(T)" + (wRaw ? "_wraw" : "")
     if let k = ckptBwd2Cache[key] { return k }
     let N = T / WKV7_CHUNK
-    let header = """
+    var header = """
     constant uint HEAD_SIZE_C = \(WKV7_HEAD_SIZE);
     constant uint T_C         = \(T);
     constant uint CHUNK_C     = \(WKV7_CHUNK);
@@ -244,7 +292,7 @@ private func ckptBwdKernelV2(H: Int, T: Int) -> MLXFastKernel {
     """
     let dr = dot4("dr", { "stT[\($0)]" }, { "dy_sh[\($0)]" })
     let da = dot4("da", { "stT[\($0)]" }, { "dsb_sh[\($0)]" })
-    let source = """
+    var source = """
         uint i    = thread_position_in_threadgroup.x;
         uint bhi  = threadgroup_position_in_grid.x;
         uint bidx = bhi / H_C, hi = bhi % H_C;
@@ -328,8 +376,16 @@ private func ckptBwdKernelV2(H: Int, T: Int) -> MLXFastKernel {
         }
         for (uint j=0; j<HEAD_SIZE_C; j++) dh_in_out[hrow + j] = dst[j];
     """
+    if wRaw {
+        // тот же w, что в прямом ядре, и множитель dw/draw (как _W_RAW_LOAD в rwkv-metal)
+        source = sub1(source, "w_sh[i]=w[base+i];",
+                      "float _s = wkv_sig(w[base+i]); float _w = metal::precise::exp(-0.606531f * _s); "
+                      + "w_sh[i] = _w; float wfac = -0.606531f * _w * (_s * (1.0f - _s));")
+        source = sub1(source, "dw_out[base+i] = dw;", "dw_out[base+i] = dw * wfac;")
+        header += wkvDecayHelpers
+    }
     let kern = MLXFast.metalKernel(
-        name: "wkv7_ckpt_bwd2_H\(H)_T\(T)",
+        name: "wkv7_ckpt_bwd2_H\(H)_T\(T)" + (wRaw ? "_wraw" : ""),
         inputNames: ["r","w","k","v","a","b","h_ckpts","sa_fwd","d_out","d_h_out"],
         outputNames: ["dr_out","dw_out","dk_out","dv_out","da_out","db_out","dh_in_out"],
         source: source, header: header
@@ -356,6 +412,9 @@ public nonisolated(unsafe) var wkv7KeepForwardOutputs = true
 /// Сколько раз поставлено в граф прямое ядро обучаемого WKV (счётчик для
 /// тестов: при удержании выходов — один запуск на вызов, при пересчёте — два).
 public nonisolated(unsafe) var wkv7TrainForwardLaunches = 0
+/// Сколько из них — с СЫРЫМ затуханием (`wRaw`). Числа у сырого пути те же, что
+/// у w в fp32 операциями MLX, поэтому потеря пути видна только этим счётчиком.
+public nonisolated(unsafe) var wkv7TrainRawLaunches = 0
 
 // Дифференцируемый WKV-7 на весь T с ЯВНЫМ граничным состоянием.
 // Входы [B,T,H,D], hIn [B,H,D,D] (nil ⇒ нули). Возвращает (out, hOut).
@@ -372,9 +431,13 @@ public nonisolated(unsafe) var wkv7TrainForwardLaunches = 0
 // поэтому некратный T молча обработал бы меньше токенов — precondition делает
 // это громким. (Python добивает T паддингом в _pad_to_chunk; здесь паддинг
 // остаётся на стороне вызывающего, как и было.)
+//
+// wRaw: `w` — СЫРОЕ значение затухания (до exp(−e^−½·σ(·))), w и его
+// производную считает ядро в fp32; градиент по `w` — по сырому значению.
+// Паддинг на стороне вызывающего — сырым `WKV7_W_RAW_PAD`, а не единицей.
 public func wkv7TrainWithState(
     _ r: MLXArray, _ w: MLXArray, _ k: MLXArray, _ v: MLXArray,
-    _ a: MLXArray, _ b: MLXArray, _ hIn: MLXArray? = nil
+    _ a: MLXArray, _ b: MLXArray, _ hIn: MLXArray? = nil, wRaw: Bool = false
 ) -> (MLXArray, MLXArray) {
     let B = r.shape[0], T = r.shape[1], H = r.shape[2], D = r.shape[3]
     precondition(T % WKV7_CHUNK == 0,
@@ -389,7 +452,8 @@ public func wkv7TrainWithState(
 
     func forwardKernel(_ ins: [MLXArray]) -> [MLXArray] {
         wkv7TrainForwardLaunches += 1
-        return ckptFwdKernel(H: H, T: T)(
+        if wRaw { wkv7TrainRawLaunches += 1 }
+        return ckptFwdKernel(H: H, T: T, wRaw: wRaw)(
             ins, grid: (B*H, D, 1), threadGroup: (1, D, 1),
             outputShapes: [[B,T,H,D],[B,H,D,D],[B,T,H,D],[B,H,N,D,D]],
             outputDTypes: [.float32,.float32,.float32,.float32]
@@ -410,7 +474,8 @@ public func wkv7TrainWithState(
     func backward(_ primals: [MLXArray], saFwd: MLXArray, hCkpts: MLXArray,
                   dOut: MLXArray, dHOut: MLXArray?) -> [MLXArray] {
         let dH = dHOut?.asType(.float32) ?? MLXArray.zeros([B, H, D, D], dtype: .float32)
-        let kern = wkv7BackwardV2 ? ckptBwdKernelV2(H: H, T: T) : ckptBwdKernel(H: H, T: T)
+        let kern = wkv7BackwardV2 ? ckptBwdKernelV2(H: H, T: T, wRaw: wRaw)
+                                  : ckptBwdKernel(H: H, T: T, wRaw: wRaw)
         return kern(
             primals[0 ..< 6].map { $0.asType(.float32) } + [hCkpts, saFwd, dOut.asType(.float32), dH],
             grid: (B*H*D, 1, 1), threadGroup: (D, 1, 1),
@@ -470,6 +535,6 @@ public func wkv7TrainWithState(
 // Совместимая обёртка: нулевое начальное состояние, конечное отбрасывается.
 // Использовать ТОЛЬКО в обучаемых слоях (frozen — через wkv7Forward).
 public func wkv7Train(_ r: MLXArray, _ w: MLXArray, _ k: MLXArray,
-               _ v: MLXArray, _ a: MLXArray, _ b: MLXArray) -> MLXArray {
-    wkv7TrainWithState(r, w, k, v, a, b, nil).0
+               _ v: MLXArray, _ a: MLXArray, _ b: MLXArray, wRaw: Bool = false) -> MLXArray {
+    wkv7TrainWithState(r, w, k, v, a, b, nil, wRaw: wRaw).0
 }

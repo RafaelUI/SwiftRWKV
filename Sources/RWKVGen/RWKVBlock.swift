@@ -93,6 +93,9 @@ public protocol RWKVBlockContext: AnyObject {
     /// дисциплины A/B.
     var castWKVOutput: Bool { get }
 
+    /// Как считать затухание w (см. `WKVDecay`).
+    var wkvDecay: WKVDecay { get }
+
     /// Подключённое начальное состояние этого слоя (батч 1) либо nil — см.
     /// `InitialState.swift`. Блок берёт из него h_in и сдвиги ТОЛЬКО там, где
     /// вызывающий своих не передал.
@@ -106,6 +109,8 @@ public extension RWKVBlockContext {
     /// Умолчание для всех реализаций, кроме бэкбона: не приводить.
     /// Голова реранкера живёт своей жизнью и в этот эксперимент не входит.
     var castWKVOutput: Bool { false }
+    /// Умолчание: w в fp32, на обучаемом пути — в ядре (как официальное ядро).
+    var wkvDecay: WKVDecay { .inKernel }
     /// Умолчание: замороженный проход считается покомандно, как обучаемый.
     var frozenKernels: FrozenPassKernels { [] }
     func cmixFrozen(_ xk: MLXArray) -> MLXArray? { nil }
@@ -204,10 +209,14 @@ func rwkvTmixForward(
                            g("a_lora_B.weight"), g("a_lora_B.bias")))
                 .reshaped([B, T, H, S])
 
-    // decay w: exp(-0.606531 * sigmoid(w0 + B(tanh(A(xw))))), reductions в fp32.
+    // decay w: exp(-0.606531 * sigmoid(w0 + B(tanh(A(xw))))) — в fp32 либо с
+    // округлением к типу модели, см. `WKVDecay`. В обучаемое ядро при
+    // `.inKernel` идёт СЫРОЕ значение (wRaw): w и производную считает ядро.
     var ww = linear(tanh(linear(xw, g("w_lora_A.weight"))),
                     g("w_lora_B.weight"), g("w_lora_B.bias"))
-    ww = exp(-0.606531 * sigmoid(ww.asType(.float32))).asType(x.dtype)
+    let wRaw: Bool
+    if case .train = ctx.wkvPath(T), ctx.wkvDecay == .inKernel { wRaw = true } else { wRaw = false }
+    if !wRaw { ww = wkv7Decay(ww, ctx.wkvDecay, dtype: x.dtype) }
     ww = ww.reshaped([B, T, H, S])
 
     // kk = l2norm(k * k_k);  k = k*(1+(a-1)*k_a)
@@ -231,7 +240,9 @@ func rwkvTmixForward(
     // и до реальных токенов не доходит.
     if let mask {
         let m = mask.reshaped([B, T, 1, 1]).asType(ww.dtype)
-        ww = ww * m + (1.0 - m)
+        // сырое значение: WKV7_W_RAW_PAD даёт w = 1.0 ровно внутри ядра
+        ww = wRaw ? MLX.where(m .> 0, ww, MLXArray(WKV7_W_RAW_PAD).asType(ww.dtype))
+                  : ww * m + (1.0 - m)
         kWkv = kWkv * m
         bWkv = bWkv * m
     }
@@ -247,11 +258,11 @@ func rwkvTmixForward(
         hOut = h
     case .train:
         if wantState || hIn != nil {
-            let (o, h) = wkv7TrainWithState(r, ww, kWkv, v, -kk, bWkv, hIn)
+            let (o, h) = wkv7TrainWithState(r, ww, kWkv, v, -kk, bWkv, hIn, wRaw: wRaw)
             out = o
             hOut = h
         } else {
-            out = wkv7Train(r, ww, kWkv, v, -kk, bWkv)
+            out = wkv7Train(r, ww, kWkv, v, -kk, bWkv, wRaw: wRaw)
         }
     case .forward:
         if wantState || hIn != nil {
@@ -397,6 +408,8 @@ final class BackboneBlockContext: RWKVBlockContext {
 
     var castWKVOutput: Bool { backbone.castWKVOutputToComputeDType }
 
+    var wkvDecay: WKVDecay { backbone.wkvDecay }
+
     var initialState: InitialLayerState? {
         if backbone.initialStateSuspended { return nil }
         if let rows = backbone.initialRows {
@@ -489,6 +502,9 @@ public final class RWKVBlock: RWKVBlockContext {
     /// На коротких входах (штатный режим головы) не влияет: там всегда
     /// развёрнутый шаг, он и так дифференцируем.
     public var trainable = true
+
+    /// Как считать затухание w (см. `WKVDecay`). Живой флаг: A/B в одном процессе.
+    public var wkvDecay: WKVDecay = .inKernel
 
     private let groupNorm: GroupNorm
 

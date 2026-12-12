@@ -291,6 +291,11 @@ public final class X070Backbone {
     /// что `_matmul_cast` квантованного слоя rwkv-metal (22.08, решение владельца: KL-сдвиг +3 %
     /// против +23 % у приведения выхода WKV). Флаг живой — A/B в одном процессе.
     public var castDenseProjectionInput = false { didSet { stepVersion &+= 1 } }
+    /// Как считать затухание w = exp(−e^−½·σ(raw)) (см. `WKVDecay`). Умолчание с
+    /// 12.12 — в fp32 (на обучаемом пути — внутри ядра), как официальное ядро и
+    /// rwkv-metal 0.5.0; прежнее округление к типу модели — `.rounded`. Флаг
+    /// живой — A/B в одном процессе; запись пересобирает собранный шаг.
+    public var wkvDecay: WKVDecay = .inKernel { didSet { stepVersion &+= 1 } }
     /// LoRA-адаптеры по таргету: "blocks.L.tmix.r_proj" и т.п.
     var loraA: [String: MLXArray] = [:] { didSet { stepVersion &+= 1 } }      // [rank, in]
     var loraB: [String: MLXArray] = [:] { didSet { stepVersion &+= 1 } }      // [out, rank]
@@ -1179,7 +1184,7 @@ public final class X070Backbone {
                                g(p+"a_lora_B.weight"), g(p+"a_lora_B.bias"))).reshaped([B,T,H,S])
         var ww = linear(tanh(linear(xw, g(p+"w_lora_A.weight"))),
                         g(p+"w_lora_B.weight"), g(p+"w_lora_B.bias"))
-        ww = exp(-0.606531 * sigmoid(ww.asType(.float32))).asType(x.dtype).reshaped([B,T,H,S])
+        ww = wkv7Decay(ww, wkvDecay, dtype: x.dtype).reshaped([B,T,H,S])
         let kk = l2norm(k * g(p+"k_k"))
         let k2 = k * (1.0 + (a - 1.0) * g(p+"k_a"))
         let wkv = wkv7Forward(r, ww, k2, v, -kk, kk * a)
