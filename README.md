@@ -107,6 +107,14 @@ Or in Xcode: **File → Add Package Dependencies…** → paste the repo URL.
 CI builds the library, executables and tests on a clean machine with Xcode 26.3
 (Swift 6.2); development is on newer Xcode. Tests need Apple Silicon with Metal.
 
+On `main`, not yet tagged: **the WKV decay `w` is computed in float32 by
+default** (`wkvDecay = .inKernel`), as the official kernel and rwkv-metal 0.5.0
+do; before, it was rounded to the model dtype, which in bfloat16 made ~40 % of
+the decays exactly 1.0. Float32 models are unaffected; on bfloat16 the logits
+move by ~2e-3 relative. `wkvDecay = .rounded` restores the previous arithmetic
+(for adapters and states trained with it). See "The decay `w` is computed in
+float32" in `docs/Inference.md`.
+
 The latest tag is `0.4.2`. It adds, without changing default behaviour
 (outputs are bit-identical to `0.4.1` unless you opt in):
 

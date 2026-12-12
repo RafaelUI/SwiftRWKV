@@ -762,6 +762,31 @@ func doc_Inference_10() throws {
                            options: opts).attached)
 }
 
+func doc_Inference_11() throws {
+    func loadBackbone(_ path: String) throws -> X070Backbone {
+        let url = URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
+        let weights = try loadArrays(url: url)
+        // Geometry is derived from weight shapes. There is simply no
+        // configuration here that could be specified incorrectly.
+        let nLayer = weights.keys.compactMap { k -> Int? in
+            guard k.hasPrefix("blocks.") else { return nil }
+            return Int(k.split(separator: ".")[1])
+        }.max().map { $0 + 1 } ?? 0
+        let cfg = X070Config(nLayer: nLayer,
+                             nEmbd: weights["ln_out.weight"]!.shape[0],
+                             headSize: weights["blocks.0.tmix.k_k"]!.shape[1],
+                             vocab: weights["head.weight"]!.shape[0])
+        return X070Backbone(weights: weights, cfg: cfg)
+    }
+    func chooseDecay(_ bb: X070Backbone) {
+        bb.wkvDecay = .inKernel   // default: float32; on the trainable path the raw
+                                  // value goes into the WKV kernel, which computes w
+                                  // and dw/draw itself
+        bb.wkvDecay = .fp32       // the same numbers, w computed by MLX operations
+        bb.wkvDecay = .rounded    // before 12.12: w rounded to the model dtype
+    }
+}
+
 func doc_Train_0() throws {
     func loadBackbone(_ path: String) throws -> X070Backbone {
         let url = URL(fileURLWithPath: (path as NSString).expandingTildeInPath)

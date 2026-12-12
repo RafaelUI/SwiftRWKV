@@ -1048,6 +1048,41 @@ against whole, GradCache against the plain pass), which hold to ~1e-6 only in
 float32 activations — set the flag off explicitly; under the cast those paths
 agree to ~1e-2, which the tests of the flag itself bound.
 
+### The decay `w` is computed in float32
+
+The WKV decay is `w = exp(−e^−½ · σ(raw))` with `raw = w0 + B(tanh(A(xw)))`. It
+lies in `[0.545, 1]`, where a bfloat16 step is 2⁻⁹ and a float16 step 2⁻¹¹, so
+rounding `w` to the model dtype turns the slow channels (`1 − w` below ~1e-3)
+into exactly 1.0 — they stop forgetting. In bfloat16 that is about 40 % of the
+values. The official kernel, rwkv_lightning and rwkv-metal 0.5.0
+(`W_IN_KERNEL`) compute `w` from the raw value in float32, and so does this
+package by default since 12.12 (not yet tagged):
+
+```swift
+func chooseDecay(_ bb: X070Backbone) {
+    bb.wkvDecay = .inKernel   // default: float32; on the trainable path the raw
+                              // value goes into the WKV kernel, which computes w
+                              // and dw/draw itself
+    bb.wkvDecay = .fp32       // the same numbers, w computed by MLX operations
+    bb.wkvDecay = .rounded    // before 12.12: w rounded to the model dtype
+}
+```
+
+`.inKernel` and `.fp32` give bit-identical forward passes on every path; the
+gradient with respect to the raw value differs by the order of the chain-rule
+multiplications (~1e-7 relative). `.inKernel` only changes the trainable path:
+there it saves the float32 σ and exp tensors autograd would otherwise keep
+(LoRA step on 0.1B, T = 512, all layers: 1.57 GB peak against 1.59 GB). Decode
+and prefill speed are the same in all three modes (0.1B bfloat16, 1.5B
+`.rwkvq`, release, arms in separate processes). The flag is live: switching it
+rebuilds the compiled decode step. `RWKVBlock` (the reranker head) has the same
+property.
+
+On a float32 model the three modes are identical. On a bfloat16 model the
+logits of 0.1B move by ~2e-3 relative; an adapter or a state trained with the
+rounded decay is ~0.002 nats worse under float32 decay and vice versa
+(rwkv-metal, World 0.1B, three seeds), so load such files with `.rounded`.
+
 Training an embedder under the cast does not measurably change quality
 (25.10): g1d 0.1B dense bf16, top 4 layers, retrieval, 200 steps, 300 held-out
 queries, three seeds, `embed-run --wkv-cast on|off` — MRR 0.756 with the cast
