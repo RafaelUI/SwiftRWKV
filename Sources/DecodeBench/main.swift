@@ -138,6 +138,7 @@ struct Args {
     var sb6CountPath: String? = nil
     var sb6Cfg: String? = nil
     var symCfg: String? = nil
+    var sparseValueBench: Double? = nil
     /// Шаг QLoRA над базой из .rwkvq: время и память по длинам (TrainBench.swift).
     var trainBench: String? = nil
     var tb = TrainBenchOptions()
@@ -192,7 +193,8 @@ func parseArgs() -> Args {
         case "--wdecay-train": a.wdecayTrain = true
         case "--sb6-sweep": a.sb6Sweep = true; _ = it.next()
         case "--sb6-count": a.sb6CountPath = it.next()
-        case "--sym-cfg": a.symCfg = it.next()   // то же для sym
+        case "--sym-cfg": a.symCfg = it.next()
+        case "--sparse-value-bench": a.sparseValueBench = Double(it.next() ?? "0.85")   // то же для sym
         case "--sb6-cfg": a.sb6Cfg = it.next()   // value=NxR,key=NxR,tmix=NxR (форма: value — IN > OUT, key — OUT > IN, tmix — OUT == IN)
         case "--skip-cmix-key": a.skipCmixKey = true       // абляция: up-проекция cmix на декоде → нули
         case "--skip-cmix-value": a.skipCmixValue = true   // абляция: down-проекция cmix на декоде → нули
@@ -1244,6 +1246,7 @@ if let path = args.appBench {
 }
 
 if args.sb6Sweep { sb6Sweep(args); exit(0) }
+if let z = args.sparseValueBench { sparseValueBench(z, args); exit(0) }
 if let p = args.sb6CountPath { try sb6Count(p); exit(0) }
 /// value=NxR,key=NxR,tmix=NxR,head=NxR → (OUT, IN) → (NSG, RS); форма: голова — OUT ≥ 32768,
 /// value — IN > OUT, key — OUT > IN, tmix — OUT == IN (фьюз r/k/v sym — OUT = 3·IN, тоже «key»).
