@@ -18,8 +18,10 @@ public enum RWKVAblation {
     public nonisolated(unsafe) static var skipWKVBackward = false
     /// Обратный проход квантованных проекций (деквант + матмул) → нули.
     public nonisolated(unsafe) static var skipProjectionBackward = false
-    /// Down-проекция cmix (value) на шаге декода → нули (цена value в декоде;
-    /// выход модели при этом неверен). Читается при трассировке собранного шага.
+    /// Down-проекция cmix (value) на шаге декода → нули; выход модели при этом
+    /// неверен. Читается при трассировке собранного шага. ВНИМАНИЕ: убирает и key —
+    /// relu(key(xk)) больше никому не нужен, и ленивый граф его не считает (проверено
+    /// 12.12: «без value» = «без key и value»). Цена value = «без key» − «без value».
     public nonisolated(unsafe) static var skipCmixValueDecode = false
     /// То же для up-проекции cmix (key): relu(key(xk)) → нули [1, 4D].
     public nonisolated(unsafe) static var skipCmixKeyDecode = false
