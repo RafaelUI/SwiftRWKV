@@ -131,6 +131,8 @@ struct Args {
     var batchN = 4
     var batchArm = "batch"
     var wdecayBench: String? = nil
+    var sparseValueDecode: String? = nil
+    var sparseValueKL: String? = nil
     var wdecayTrain = false
     var skipCmixValue = false
     var skipCmixKey = false
@@ -190,6 +192,8 @@ func parseArgs() -> Args {
         case "--batch": a.batchN = Int(it.next() ?? "") ?? a.batchN
         case "--arm": a.batchArm = it.next() ?? a.batchArm
         case "--wdecay-bench": a.wdecayBench = it.next()
+        case "--sparse-value-decode": a.sparseValueDecode = it.next()   // модель .rwkvq, --arm dense|sparse
+        case "--sparse-value-kl": a.sparseValueKL = it.next()           // модель .rwkvq, --steps N
         case "--wdecay-train": a.wdecayTrain = true
         case "--sb6-sweep": a.sb6Sweep = true; _ = it.next()
         case "--sb6-count": a.sb6CountPath = it.next()
@@ -1268,6 +1272,8 @@ if let path = args.wdecayBench {
     try wdecayBench(path, args)
     exit(0)
 }
+if let path = args.sparseValueDecode { try sparseValueDecodeArm(path, args); exit(0) }
+if let path = args.sparseValueKL { try sparseValueKL(path, args); exit(0) }
 
 if let knob = args.knob, let path = args.knobPath {
     if knob == "wide-bwd" { try wideBackwardAB(path, args) } else { try knobSpeedAB(knob, path, args) }
