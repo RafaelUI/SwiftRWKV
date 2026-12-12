@@ -3,6 +3,7 @@ import MLX
 import MLXFast
 import MLXRandom
 import RWKVQuant
+import Cmlx
 
 // ───────────────────────────────────────────────────────────────────────
 //  Премисса разреженной down-проекции cmix (12.12, задача 2): синтетика, ДО
@@ -83,6 +84,11 @@ func sparseValue(_ x: MLXArray, codes: MLXArray, smT: MLXArray, ddT: MLXArray,
 }
 
 func sparseValueBench(_ zeroFrac: Double, _ args: Args) {
+    if let w = ProcessInfo.processInfo.environment["SV_WIRED_GB"], let gb = Double(w) {
+        var prev: Int = 0
+        let rc = mlx_set_wired_limit(&prev, Int(gb * 1e9))
+        print("wired limit \(gb) ГБ: rc \(rc), было \(prev)")
+    }
     for (name, OUT, IN) in [("1.5B value", 2048, 8192), ("2.9B value", 2560, 10240)] {
         let NB = IN / 32, NSB = IN / 256
         MLXRandom.seed(3)
@@ -96,7 +102,12 @@ func sparseValueBench(_ zeroFrac: Double, _ args: Args) {
         let shifts = MLXArray((0 ..< 8).map { UInt32(1) << UInt32(4 * $0) }).reshaped([1, 1, 8])
         let codes = (q.transposed().asType(.uint32).reshaped([IN, OUT / 8, 8]) * shifts).sum(axis: 2).asType(.uint32)
         let smT = sm.transposed(1, 0, 2), ddT = dd.transposed(1, 0, 2)
-        let smTc = smT * 1, ddTc = ddT * 1                                       // непрерывные копии
+        // СТРОГО построчные копии: smT * 1 сохраняет транспонированные шаги (не row-contiguous), и
+        // metalKernel (ensure_row_contiguous) копировал бы их на КАЖДОМ вызове — ~30–50 мкс (13.12)
+        let smTc = MLXArray(smT.asArray(UInt8.self), [NB, OUT, 2])
+        let ddTc = MLXArray(ddT.asArray(Float16.self), [NSB, OUT, 2])
+        let smT1 = smT * 1; eval(smT1, smTc, codes)
+        print("шаги smT*1: \(smT1.strides), smTc: \(smTc.strides), codes: \(codes.strides)")
         let keep = MLXRandom.uniform(low: 0, high: 1, [1, IN]) .>= Float(zeroFrac)
         let xr = MLXRandom.normal([1, IN]).asType(.float32)
         let x0 = MLX.where(keep, MLX.abs(xr), MLXArray(Float(0)))               // ≥ 0, как h²
@@ -108,17 +119,36 @@ func sparseValueBench(_ zeroFrac: Double, _ args: Args) {
         eval(ref)
         var arms: [(String, (MLXArray) -> MLXArray)] = [
             ("цепочка", { $0[0..., 0 ..< OUT] }),
-            ("плотное (4,4)", { rwkvqSb6GEMV($0, qblk: qblk, qsqm: sm, ddm: dd, outFeatures: OUT, inFeatures: IN, xbits: 0, config: (nsg: 4, rs: 4)) }),
             ("плотное (2,2)", { rwkvqSb6GEMV($0, qblk: qblk, qsqm: sm, ddm: dd, outFeatures: OUT, inFeatures: IN, xbits: 0, config: (nsg: 2, rs: 2)) }),
+            ("пустое ядро", { emptyKernelArm($0, OUT: OUT) }),
+            ("зонд 0 сетка", { probeArm($0, IN: IN, OUT: OUT, mode: 0) }),
+            ("зонд 1 +tg", { probeArm($0, IN: IN, OUT: OUT, mode: 1) }),
+            ("зонд 2 +x ballot", { probeArm($0, IN: IN, OUT: OUT, mode: 2) }),
+            ("зонд 4 +буферы", { probeBoundArm($0, codes: codes, smT: smTc, ddT: ddTc, IN: IN, OUT: OUT, touch: false) }),
+            ("зонд 5 +буферы, касание", { probeBoundArm($0, codes: codes, smT: smTc, ddT: ddTc, IN: IN, OUT: OUT, touch: true) }),
+            ("v1 KS=32 NSG=1", { sparseValue($0, codes: codes, smT: smTc, ddT: ddTc, IN: IN, OUT: OUT, ks: 32, nsg: 1) }),
         ]
-        for ks in [16, 32, 64] where NB % ks == 0 {
-            for nsg in [1, 2, 4] where ks % nsg == 0 {
-                arms.append(("разреж. KS=\(ks) NSG=\(nsg)", { sparseValue($0, codes: codes, smT: smTc, ddT: ddTc, IN: IN, OUT: OUT, ks: ks, nsg: nsg) }))
+        let only = ProcessInfo.processInfo.environment["SV_ARMS"]   // подстрока имени плеча (через |)
+        func want(_ n: String) -> Bool { only.map { $0.split(separator: "|").contains { n.contains($0) } } ?? true }
+        for opl in [8, 4] {
+            for ks in [32, 64] where NB % ks == 0 {
+                for unr in [1, 2, 4] {
+                    let n = "split O\(opl) KS=\(ks) U\(unr)"
+                    if want(n) { arms.append((n, { sparseValueSplit($0, codes: codes, smT: smTc, ddT: ddTc, IN: IN, OUT: OUT, opl: opl, unr: unr, ks: ks, nsg: 1) })) }
+                }
+            }
+        }
+        for opl in [8, 4, 2] {
+            for ksf in [8, 16, 32] where NB % ksf == 0 && ksf * 32 * opl * 4 <= 32768 {
+                for unr in [1, 2, 4] {
+                    let n = "fused O\(opl) KSF=\(ksf) U\(unr)"
+                    if want(n) { arms.append((n, { sparseValueFused($0, codes: codes, smT: smTc, ddT: ddTc, IN: IN, OUT: OUT, opl: opl, unr: unr, ksf: ksf) })) }
+                }
             }
         }
         // сверка
         var line = String(format: "%@ %dx%d, нулей %.2f:", name, OUT, IN, zeroFrac)
-        for (n, f) in arms.dropFirst(3) {
+        for (n, f) in arms.dropFirst(8) {
             let y = f(x0); eval(y)
             let rel = (MLX.abs(y - ref).max() / MLX.abs(ref).max()).item(Float.self)
             if rel > 1e-5 { line += " [\(n): ОТН. ОШИБКА \(rel)]" }
