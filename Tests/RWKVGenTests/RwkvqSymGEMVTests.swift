@@ -72,6 +72,50 @@ final class RwkvqSymGEMVTests: XCTestCase {
     }
 
     /// Чего ядро не берёт — возвращает nil, а не считает мусор.
+    /// Таблица раскладок потоков (12.12): голова (4, 4), прочие формы (2, 2).
+    func testThreadConfigTable() {
+        XCTAssertTrue(rwkvqSymGEMVConfig(outFeatures: 65536, inFeatures: 768, bits: 6) == (4, 4))
+        XCTAssertTrue(rwkvqSymGEMVConfig(outFeatures: 3072, inFeatures: 768, bits: 6) == (2, 2))
+        XCTAssertTrue(rwkvqSymGEMVConfig(outFeatures: 768, inFeatures: 3072, bits: 8) == (2, 2))
+        XCTAssertTrue(rwkvqSymGEMVConfig(outFeatures: 768, inFeatures: 768, bits: 6) == (2, 2))
+        XCTAssertTrue(rwkvqSymGEMVApplies(outFeatures: 24, inFeatures: 256, bits: 8, rows: 1))
+        // переопределение (замеры) действует: по выходу его не видно — он от раскладки не зависит
+        rwkvqSymGEMVConfigOverride = { _, _, _ in (8, 1) }
+        defer { rwkvqSymGEMVConfigOverride = nil }
+        XCTAssertTrue(rwkvqSymGEMVConfig(outFeatures: 768, inFeatures: 3072, bits: 8) == (8, 1))
+    }
+
+    /// Выход ядра от раскладки потоков НЕ ЗАВИСИТ побитно (порядок сложения на строку
+    /// тот же) — и у одиночного ядра, и у фьюза r/k/v. Все sym-тензоры пресета,
+    /// умолчание против (4, 4), (4, 2), (1, 1), (8, 1); раскладка — через переопределение.
+    func testOutputIsBitwiseIndependentOfThreadConfig() throws {
+        let s = try RwkvqFileTests.base("reduction")
+        let fused = try RwkvqFileTests.base("reduction").fusingSym(
+            ["f": ["blocks.3.att.receptance.weight", "blocks.3.att.key.weight", "blocks.3.att.value.weight"]])
+        defer { rwkvqSymGEMVConfigOverride = nil }
+        MLXRandom.seed(31)
+        var jobs: [(String, MLXArray)] = []
+        for key in s.keys {
+            guard let info = s.tensors[key], info.kind == .sym else { continue }
+            jobs.append((key, MLXRandom.normal([1, info.inFeatures])))
+        }
+        let xs = MLXRandom.normal([3, 768])
+        rwkvqSymGEMVConfigOverride = nil
+        let refs = jobs.map { s.symGEMV($0.0, $0.1)! }
+        let fref = try XCTUnwrap(fused.symGEMVFused("f", xs))
+        eval(refs + [fref])
+        for c in [(4, 4), (4, 2), (1, 1), (8, 1)] {
+            rwkvqSymGEMVConfigOverride = { _, _, _ in c }
+            for ((key, x), ref) in zip(jobs, refs) {
+                guard let y = s.symGEMV(key, x) else { continue }   // форма не делится на NSG·RS
+                XCTAssertEqual((y .!= ref).asType(.int32).sum().item(Int32.self), 0, "\(key), \(c)")
+            }
+            let fy = try XCTUnwrap(fused.symGEMVFused("f", xs))
+            XCTAssertEqual((fy .!= fref).asType(.int32).sum().item(Int32.self), 0, "фьюз, \(c)")
+        }
+        XCTAssertGreaterThan(jobs.count, 40)
+    }
+
     func testKernelDeclinesWhatItCannotTake() throws {
         let s = try RwkvqFileTests.base("reduction")
         let key = "blocks.1.att.key.weight"
@@ -80,7 +124,7 @@ final class RwkvqSymGEMVTests: XCTestCase {
         XCTAssertNil(s.symGEMV("blocks.0.att.w1", MLXArray.zeros([1, 768])), "asym — не sym")
         XCTAssertNil(s.symGEMV("blocks.0.att.output.weight", MLXArray.zeros([1, 768])), "плотная цель")
         XCTAssertNil(try RwkvqFileTests.base("compression").symGEMV(key, MLXArray.zeros([1, 768])), "sb6")
-        XCTAssertFalse(rwkvqSymGEMVApplies(outFeatures: 24, inFeatures: 256, bits: 8, rows: 1))
+        XCTAssertFalse(rwkvqSymGEMVApplies(outFeatures: 18, inFeatures: 256, bits: 8, rows: 1))  // 18 не делится на NSG·RS = 4
         XCTAssertFalse(rwkvqSymGEMVApplies(outFeatures: 16, inFeatures: 48, bits: 8, rows: 1))
         XCTAssertTrue(rwkvqSymGEMVApplies(outFeatures: 16, inFeatures: 256, bits: 6, rows: 4))
     }

@@ -39,8 +39,20 @@ import MLXFast
 /// Сколько строк входа ядро берёт за один запуск (NB_MAX в rwkv-quant).
 public let rwkvqSymGEMVMaxRows = 4
 
-private let symGemvNSG = 4
-private let symGemvRS = 4
+/// Переопределение (NSG, RS) по форме (OUT, IN, bits) — как у sb6 (12.12, задача 2).
+/// Выход от (NSG, RS) не зависит ПОБИТНО: порядок сложения на строку тот же (блоки
+/// p = lane, lane+32, …, simd_sum).
+public nonisolated(unsafe) var rwkvqSymGEMVConfigOverride: ((Int, Int, Int) -> (nsg: Int, rs: Int)?)? = nil
+
+func rwkvqSymGEMVConfig(outFeatures OUT: Int, inFeatures IN: Int, bits: Int) -> (nsg: Int, rs: Int) {
+    if let o = rwkvqSymGEMVConfigOverride?(OUT, IN, bits) { return o }
+    // С 12.12 — (2, 2), кроме головы; прежде (4, 4), как в rwkv-quant. Декод 0.1B
+    // reduction (release, отдельные процессы): 2.99 → 2.89…2.92 мс/ток.
+    return OUT >= 32768 ? (4, 4) : (2, 2)
+}
+
+/// На это делится число строк матрицы во фьюзе (RS ядра берётся из 1, 2, 4).
+private let symGemvMaxRS = 4
 
 private struct SymGemvKey: Hashable {
     let inFeatures: Int
@@ -48,11 +60,13 @@ private struct SymGemvKey: Hashable {
     let bits: Int
     let rows: Int
     let outPer: Int
+    let nsg: Int
+    let rs: Int
 }
 
 private var symGemvKernelCache: [SymGemvKey: MLXFastKernel] = [:]
 
-private func symGemvHeader(IN: Int, OUT: Int, NN: Int, outPer: Int) -> String {
+private func symGemvHeader(IN: Int, OUT: Int, NN: Int, outPer: Int, nsg: Int, rs: Int) -> String {
     """
     constant uint IN_C   = \(IN);
     constant uint OUT_C  = \(OUT);
@@ -61,8 +75,8 @@ private func symGemvHeader(IN: Int, OUT: Int, NN: Int, outPer: Int) -> String {
     constant uint NB    = \(IN / 16);
     constant uint NSB   = \(IN / 256);
     constant uint NPAIR = \(IN / 32);
-    constant uint NSG   = \(symGemvNSG);
-    constant uint RS    = \(symGemvRS);
+    constant uint NSG   = \(nsg);
+    constant uint RS    = \(rs);
     constant uint NN    = \(NN);
     """
 }
@@ -87,15 +101,17 @@ private func gemvPlanePair(_ src: String, shift: Int) -> String {
 /// говорит, какой вход ей нужен, — `xi = row0 / OUT_PER`. При
 /// outPer == OUT это даёт xi = 0, и индексация вырождается в обычную.
 private func symGemvKernel(inFeatures IN: Int, outFeatures OUT: Int,
-                           bits: Int, rows NN: Int, outPer: Int? = nil) -> MLXFastKernel {
+                           bits: Int, rows NN: Int, outPer: Int? = nil,
+                           nsg NSG: Int, rs RS: Int) -> MLXFastKernel {
     let per = outPer ?? OUT
-    precondition(OUT % per == 0 && per % symGemvRS == 0,
+    precondition(OUT % per == 0 && per % RS == 0,
                  "sym-GEMV: \(OUT) строк не делятся на матрицы по \(per)")
-    let key = SymGemvKey(inFeatures: IN, outFeatures: OUT, bits: bits, rows: NN, outPer: per)
+    let key = SymGemvKey(inFeatures: IN, outFeatures: OUT, bits: bits, rows: NN, outPer: per,
+                         nsg: NSG, rs: RS)
     if let k = symGemvKernelCache[key] { return k }
     precondition(bits == 6 || bits == 8, "sym: битность \(bits) вне {6, 8}")
-    precondition(IN % 256 == 0 && OUT % (symGemvNSG * symGemvRS) == 0,
-                 "sym-GEMV: форма \(OUT)×\(IN) не берётся ядром")
+    precondition(IN % 256 == 0 && OUT % (NSG * RS) == 0,
+                 "sym-GEMV: форма \(OUT)×\(IN) не берётся ядром при (\(NSG), \(RS))")
 
     let head = """
         uint tgid = threadgroup_position_in_grid.x;
@@ -199,11 +215,11 @@ private func symGemvKernel(inFeatures IN: Int, outFeatures OUT: Int,
     }
 
     let kern = MLXFast.metalKernel(
-        name: "rwkvq_sym\(bits)_gemv_n\(NN)p\(per)_\(IN)_\(OUT)",
+        name: "rwkvq_sym\(bits)_gemv_n\(NN)p\(per)_s\(NSG)r\(RS)_\(IN)_\(OUT)",
         inputNames: names,
         outputNames: ["out"],
         source: head + body + tail,
-        header: symGemvHeader(IN: IN, OUT: OUT, NN: NN, outPer: per)
+        header: symGemvHeader(IN: IN, OUT: OUT, NN: NN, outPer: per, nsg: NSG, rs: RS)
     )
     symGemvKernelCache[key] = kern
     return kern
@@ -213,7 +229,8 @@ private func symGemvKernel(inFeatures IN: Int, outFeatures OUT: Int,
 public func rwkvqSymGEMVApplies(outFeatures OUT: Int, inFeatures IN: Int,
                                 bits: Int, rows: Int) -> Bool {
     (bits == 6 || bits == 8) && IN % 256 == 0
-        && OUT % (symGemvNSG * symGemvRS) == 0
+        && OUT % { let c = rwkvqSymGEMVConfig(outFeatures: OUT, inFeatures: IN, bits: bits)
+                   return c.nsg * c.rs }() == 0
         && rows >= 1 && rows <= rwkvqSymGEMVMaxRows
 }
 
@@ -233,15 +250,16 @@ public func rwkvqSymGEMV(_ x: MLXArray, qblk: MLXArray, qs: MLXArray, d: MLXArra
     precondition(qblk.dtype == .uint8 && qs.dtype == .uint8 && d.dtype == .float16,
                  "sym-GEMV: типы буферов \(qblk.dtype)/\(qs.dtype)/\(d.dtype), нужны uint8/uint8/float16")
     let x32 = x.asType(.float32)
-    let kern = symGemvKernel(inFeatures: IN, outFeatures: OUT, bits: bits, rows: N)
+    let (NSG, RS) = rwkvqSymGEMVConfig(outFeatures: OUT, inFeatures: IN, bits: bits)
+    let kern = symGemvKernel(inFeatures: IN, outFeatures: OUT, bits: bits, rows: N, nsg: NSG, rs: RS)
     var inputs: [MLXArray] = [x32, qblk, qs, d]
     if bits == 6 {
         inputs.append(x32.reshaped([N, IN / 16, 16]).sum(axis: 2))
     }
-    let nTG = OUT / (symGemvNSG * symGemvRS)
+    let nTG = OUT / (NSG * RS)
     return kern(inputs,
-                grid: (nTG * symGemvNSG * 32, 1, 1),
-                threadGroup: (symGemvNSG * 32, 1, 1),
+                grid: (nTG * NSG * 32, 1, 1),
+                threadGroup: (NSG * 32, 1, 1),
                 outputShapes: [[N, OUT]],
                 outputDTypes: [.float32])[0]
 }
@@ -322,7 +340,7 @@ extension RwkvqSidecar {
               }),
               rwkvqSymGEMVApplies(outFeatures: first.outFeatures * keys.count,
                                   inFeatures: first.inFeatures, bits: first.bits, rows: 1),
-              first.outFeatures % symGemvRS == 0 else { return nil }
+              first.outFeatures % symGemvMaxRS == 0 else { return nil }
         let OUT = first.outFeatures
         let qblk = concatenated(keys.map { arrays["\($0)::qblk"]! }, axis: 0)
         let qs = concatenated(keys.map { arrays["\($0)::qs"]! }, axis: 0)
@@ -345,14 +363,15 @@ extension RwkvqSidecar {
               xstack.shape == [g.keys.count, g.inFeatures] else { return nil }
         let K = g.keys.count, IN = g.inFeatures, OUT = g.outPer * K
         let x32 = xstack.asType(.float32)
+        let (NSG, RS) = rwkvqSymGEMVConfig(outFeatures: OUT, inFeatures: IN, bits: g.bits)
         let kern = symGemvKernel(inFeatures: IN, outFeatures: OUT, bits: g.bits, rows: 1,
-                                 outPer: g.outPer)
+                                 outPer: g.outPer, nsg: NSG, rs: RS)
         var inputs: [MLXArray] = [x32, g.qblk, g.qs, g.d]
         if g.bits == 6 { inputs.append(x32.reshaped([K, IN / 16, 16]).sum(axis: 2)) }
-        let nTG = OUT / (symGemvNSG * symGemvRS)
+        let nTG = OUT / (NSG * RS)
         return kern(inputs,
-                    grid: (nTG * symGemvNSG * 32, 1, 1),
-                    threadGroup: (symGemvNSG * 32, 1, 1),
+                    grid: (nTG * NSG * 32, 1, 1),
+                    threadGroup: (NSG * 32, 1, 1),
                     outputShapes: [[1, OUT]],
                     outputDTypes: [.float32])[0].reshaped([K, g.outPer])
     }

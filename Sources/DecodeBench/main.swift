@@ -137,6 +137,7 @@ struct Args {
     var sb6Sweep = false
     var sb6CountPath: String? = nil
     var sb6Cfg: String? = nil
+    var symCfg: String? = nil
     /// Шаг QLoRA над базой из .rwkvq: время и память по длинам (TrainBench.swift).
     var trainBench: String? = nil
     var tb = TrainBenchOptions()
@@ -191,6 +192,7 @@ func parseArgs() -> Args {
         case "--wdecay-train": a.wdecayTrain = true
         case "--sb6-sweep": a.sb6Sweep = true; _ = it.next()
         case "--sb6-count": a.sb6CountPath = it.next()
+        case "--sym-cfg": a.symCfg = it.next()   // то же для sym
         case "--sb6-cfg": a.sb6Cfg = it.next()   // value=NxR,key=NxR,tmix=NxR (форма: value — IN > OUT, key — OUT > IN, tmix — OUT == IN)
         case "--skip-cmix-key": a.skipCmixKey = true       // абляция: up-проекция cmix на декоде → нули
         case "--skip-cmix-value": a.skipCmixValue = true   // абляция: down-проекция cmix на декоде → нули
@@ -1243,17 +1245,20 @@ if let path = args.appBench {
 
 if args.sb6Sweep { sb6Sweep(args); exit(0) }
 if let p = args.sb6CountPath { try sb6Count(p); exit(0) }
-if let s = args.sb6Cfg {
+/// value=NxR,key=NxR,tmix=NxR,head=NxR → (OUT, IN) → (NSG, RS); форма: голова — OUT ≥ 32768,
+/// value — IN > OUT, key — OUT > IN, tmix — OUT == IN (фьюз r/k/v sym — OUT = 3·IN, тоже «key»).
+func parseGemvCfg(_ s: String) -> (Int, Int) -> (nsg: Int, rs: Int)? {
     var m: [String: (nsg: Int, rs: Int)] = [:]
     for part in s.split(separator: ",") {
         let kv = part.split(separator: "="), nr = kv[1].split(separator: "x")
         m[String(kv[0])] = (Int(nr[0])!, Int(nr[1])!)
     }
-    rwkvqSb6GEMVConfigOverride = { out, inF, _ in
-        if out >= 32768 { return nil }                       // голова — как было
-        return m[inF > out ? "value" : out > inF ? "key" : "tmix"]
+    return { out, inF in
+        m[out >= 32768 ? "head" : inF > out ? "value" : out > inF ? "key" : "tmix"]
     }
 }
+if let s = args.sb6Cfg { let f = parseGemvCfg(s); rwkvqSb6GEMVConfigOverride = { o, i, _ in f(o, i) } }
+if let s = args.symCfg { let f = parseGemvCfg(s); rwkvqSymGEMVConfigOverride = { o, i, _ in f(o, i) } }
 RWKVAblation.skipCmixValueDecode = args.skipCmixValue
 RWKVAblation.skipCmixKeyDecode = args.skipCmixKey
 if let path = args.wdecayBench {

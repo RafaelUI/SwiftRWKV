@@ -76,12 +76,40 @@ final class RwkvqSb6GEMVTests: XCTestCase {
         print(String(format: "GEMV sb6 против точного матмула: 73 тензора, худшая отн. ошибка %.2e", worst))
     }
 
-    /// Таблица раскладок потоков — как в rwkv-quant.
-    func testThreadConfigTableIsTheReferenceOne() {
+    /// Таблица раскладок потоков (12.12): голова (4, 4), прочие формы (2, 2).
+    func testThreadConfigTable() {
         XCTAssertTrue(rwkvqSb6GEMVConfig(outFeatures: 65536, inFeatures: 2048, xbits: 0) == (4, 4))
         XCTAssertTrue(rwkvqSb6GEMVConfig(outFeatures: 8192, inFeatures: 2048, xbits: 0) == (2, 2))
-        XCTAssertTrue(rwkvqSb6GEMVConfig(outFeatures: 8192, inFeatures: 2048, xbits: 1) == (4, 4))
-        XCTAssertTrue(rwkvqSb6GEMVConfig(outFeatures: 2048, inFeatures: 8192, xbits: 0) == (4, 4))
+        XCTAssertTrue(rwkvqSb6GEMVConfig(outFeatures: 8192, inFeatures: 2048, xbits: 1) == (2, 2))
+        XCTAssertTrue(rwkvqSb6GEMVConfig(outFeatures: 2048, inFeatures: 8192, xbits: 0) == (2, 2))
+        XCTAssertTrue(rwkvqSb6GEMVConfig(outFeatures: 2048, inFeatures: 2048, xbits: 1) == (2, 2))
+        XCTAssertTrue(rwkvqSb6GEMVApplies(outFeatures: 24, inFeatures: 256, xbits: 0, superBlock: 8, rows: 1))
+        // переопределение (замеры) действует: по выходу его не видно — он от раскладки не зависит
+        rwkvqSb6GEMVConfigOverride = { _, _, _ in (8, 1) }
+        defer { rwkvqSb6GEMVConfigOverride = nil }
+        XCTAssertTrue(rwkvqSb6GEMVConfig(outFeatures: 2048, inFeatures: 8192, xbits: 0) == (8, 1))
+    }
+
+    /// Выход ядра от раскладки потоков НЕ ЗАВИСИТ побитно: порядок сложения на строку
+    /// тот же при любых (NSG, RS) — на этом стоит выбор раскладки по скорости.
+    /// Все sb6-тензоры пресета, умолчание против (4, 4), (4, 2), (1, 1), (8, 1).
+    func testOutputIsBitwiseIndependentOfThreadConfig() throws {
+        let s = try RwkvqFileTests.base("compression")
+        MLXRandom.seed(29)
+        var n = 0
+        for key in s.keys {
+            guard let info = s.tensors[key], info.kind == .sb6,
+                  let x0 = Optional(MLXRandom.normal([1, info.inFeatures])),
+                  let ref = s.sb6GEMV(key, x0) else { continue }
+            for c in [(4, 4), (4, 2), (1, 1), (8, 1)] where info.outFeatures % (c.0 * c.1) == 0 {
+                let y = rwkvqSb6GEMV(x0, qblk: s.arrays["\(key)::qblk"]!, qsqm: s.arrays["\(key)::qsqm"]!,
+                                     ddm: s.arrays["\(key)::ddm"]!, outFeatures: info.outFeatures,
+                                     inFeatures: info.inFeatures, xbits: info.xbits, config: c)
+                XCTAssertEqual((y .!= ref).asType(.int32).sum().item(Int32.self), 0, "\(key), \(c)")
+            }
+            n += 1
+        }
+        XCTAssertEqual(n, 73)
     }
 
     /// Чего ядро не берёт — возвращает nil, а не считает мусор.
@@ -94,7 +122,7 @@ final class RwkvqSb6GEMVTests: XCTestCase {
         XCTAssertNil(s.sb6GEMV("blocks.0.att.w1", MLXArray.zeros([1, 768])), "asym — не sb6")
         XCTAssertNil(s.sb6GEMV("blocks.0.att.output.weight", MLXArray.zeros([1, 768])), "плотная цель")
         XCTAssertNil(try RwkvqFileTests.base("reduction").sb6GEMV(key, MLXArray.zeros([1, 768])), "sym")
-        XCTAssertFalse(rwkvqSb6GEMVApplies(outFeatures: 24, inFeatures: 256, xbits: 0, superBlock: 8, rows: 1))
+        XCTAssertFalse(rwkvqSb6GEMVApplies(outFeatures: 18, inFeatures: 256, xbits: 0, superBlock: 8, rows: 1))  // 18 не делится на NSG·RS = 4
         XCTAssertFalse(rwkvqSb6GEMVApplies(outFeatures: 16, inFeatures: 96, xbits: 0, superBlock: 8, rows: 1))
         XCTAssertFalse(rwkvqSb6GEMVApplies(outFeatures: 16, inFeatures: 256, xbits: 0, superBlock: 4, rows: 1))
     }
