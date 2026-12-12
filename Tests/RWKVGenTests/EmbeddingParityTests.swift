@@ -82,6 +82,7 @@ final class EmbeddingParityTests: XCTestCase {
                              vocab: weights["head.weight"]!.shape[0])
         let bb = X070Backbone(weights: weights, cfg: cfg)
         bb.castWKVOutputToComputeDType = false   // без приведения выхода WKV (явно): проверяется точное тождество путей / эталон из Python, снятый без него
+        bb.wkvDecay = .inKernel   // w в fp32 (явно): эталон снят rwkv-metal 0.5.0 с W_IN_KERNEL=1
 
         // Голова — из эталона, а не сгенерированная заново.
         let head = EmbeddingHead(dim: cfg.nEmbd)
