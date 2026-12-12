@@ -15,9 +15,11 @@ import MLXRandom
 
 final class EmbeddingSequentialTests: XCTestCase {
 
-    func makeModel(seed: UInt64 = 3, nLayer: Int = 3, vocab: Int = 64) -> EmbeddingModel {
+    func makeModel(seed: UInt64 = 3, nLayer: Int = 3, vocab: Int = 64,
+                   computeDType: DType = .bfloat16) -> EmbeddingModel {
         let cfg = TinyBackbone.config(nLayer: nLayer, vocab: vocab)
-        let bb = X070Backbone(weights: TinyBackbone.weights(cfg, seed: seed), cfg: cfg)
+        let bb = X070Backbone(weights: TinyBackbone.weights(cfg, seed: seed), cfg: cfg,
+                              computeDType: computeDType)
         bb.castWKVOutputToComputeDType = false   // без приведения выхода WKV (явно): проверяется точное тождество путей / эталон из Python, снятый без него
         let head = EmbeddingHead(dim: cfg.nEmbd, seed: seed)
         // штатный нулевой fc2 даёт нулевой градиент по fc1
@@ -51,8 +53,9 @@ final class EmbeddingSequentialTests: XCTestCase {
             targetIndex: MLXArray((0 ..< B).map { Int32($0 % K) }))
     }
 
-    func prepare(_ mode: BaseTrainingMode) -> (EmbeddingModel, TrainableSet, [MLXArray]) {
-        let model = makeModel()
+    func prepare(_ mode: BaseTrainingMode,
+                 computeDType: DType = .bfloat16) -> (EmbeddingModel, TrainableSet, [MLXArray]) {
+        let model = makeModel(computeDType: computeDType)
         if mode == .lora {
             LoRA.add(to: model.backbone, spec: LoRASpec(rank: 4, alpha: 8, cmixTargets: ["key"]))
             MLXRandom.seed(99)
@@ -181,10 +184,16 @@ final class EmbeddingSequentialTests: XCTestCase {
     /// документа в обратном проходе без роли дал бы градиент состояния от
     /// документа, которого в прямом проходе не было.
     func testQueriesOnlyGradientsMatchAutograd() {
-        for (what, mode) in [("состояние", BaseTrainingMode.state()),
-                             ("состояние со сдвигами", .state(parts: StateTrainableSet.Part.allCases)),
-                             ("вся база при подключённом состоянии", .full)] {
-            let (model, set, ps) = prepare(mode)
+        // Состояние со сдвигами — в fp32-модели (решение Алексея, 12.12). С w в fp32
+        // (WKVDecay, умолчание) куски по 16 токенов и GradCache по 2 строки считают
+        // матмулы на другом числе строк, сырое значение затухания отличается в младшем
+        // бите, и в bf16 градиент сдвига расходится на шаг bf16 (2.1e-3 / 2.6e-4);
+        // прежде это гасило округление w к bf16. Тест — о логике путей, не о шуме bf16.
+        for (what, mode, dt) in [("состояние", BaseTrainingMode.state(), DType.bfloat16),
+                                 ("состояние со сдвигами", .state(parts: StateTrainableSet.Part.allCases),
+                                  .float32),
+                                 ("вся база при подключённом состоянии", .full, .bfloat16)] {
+            let (model, set, ps) = prepare(mode, computeDType: dt)
             if mode == .full { attachState(model) }
             model.stateScope = .queriesOnly
             let b = triplets()
