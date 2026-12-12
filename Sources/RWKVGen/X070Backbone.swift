@@ -496,6 +496,33 @@ public final class X070Backbone {
     /// Сколько проекций прошло ядром GEMV sb6 (счётчик для тестов).
     public internal(set) var rwkvqSb6GEMVCalls = 0
 
+    /// ПРОТОТИП 13.12 (выкл. по умолчанию): cmix value на рекуррентном шаге —
+    /// разреженным ядром по раскладке sb6 «по каналам» (RwkvqSb6Sparse.swift).
+    /// Раскладки — КОПИЯ value рядом с K3-интерливом (префилл и короткий проход
+    /// идут прежним путём); строятся `buildSparseValueLayouts()`.
+    public var sparseValueDecode = false { didSet { stepVersion &+= 1 } }
+    var sparseValueLayouts: [String: RwkvqSb6ChannelLayout] = [:] { didSet { stepVersion &+= 1 } }
+    /// Сколько проекций прошло разреженным ядром (счётчик для проверок).
+    public internal(set) var sparseValueCalls = 0
+
+    /// Построить раскладки по каналам для cmix value всех слоёв; возвращает
+    /// число слоёв и байты копии. Слои, которые ядро не берёт, пропускаются.
+    @discardableResult
+    public func buildSparseValueLayouts() -> (layers: Int, bytes: Int) {
+        var out: [String: RwkvqSb6ChannelLayout] = [:]
+        var bytes = 0
+        if let sc = rwkvqSidecar {
+            for i in 0 ..< cfg.nLayer {
+                let k = "blocks.\(i).cmix.value.weight"
+                if let world = rwkvqKeys[k], let lay = sc.sb6ChannelLayout(world) {
+                    out[k] = lay; bytes += lay.nbytes
+                }
+            }
+        }
+        sparseValueLayouts = out
+        return (out.count, bytes)
+    }
+
     /// Декод r/k/v слоя ОДНИМ запуском ядра (фьюз, порт SymQuantLinearFused):
     /// бит-в-бит равен трём отдельным запускам, памяти не добавляет
     /// (см. RwkvqSymGEMV.swift). Действует там же, где ядро GEMV.
@@ -753,6 +780,11 @@ public final class X070Backbone {
         if decode || shortKernel, let world = rwkvqKeys[wKey], let sc = rwkvqSidecar {
             let lead = Array(x.shape.dropLast())
             let x2d = x.reshaped([-1, x.shape[x.ndim - 1]])
+            if decode, sparseValueDecode, x2d.shape[0] == 1, let lay = sparseValueLayouts[wKey] {
+                sparseValueCalls += 1
+                let y = rwkvqSb6SparseGEMV(x2d, layout: lay)
+                return y.reshaped(lead + [y.shape[1]]).asType(x.dtype)
+            }
             // Ядро берёт несколько строк входа за запуск (sym — до четырёх,
             // sb6 — одну); больше — несколькими запусками. На рекуррентном
             // шаге строка одна, на коротком параллельном проходе их B·T.
