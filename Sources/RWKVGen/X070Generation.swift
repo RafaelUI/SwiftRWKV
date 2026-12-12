@@ -323,7 +323,10 @@ extension X070Backbone {
         let xx = prev - x
         state.cmixPrev[layer] = x
         let xk = x + xx * gg(p+"x_k")
-        let h = relu(pj(xk, p+"key.weight"))
+        let h = RWKVAblation.skipCmixKeyDecode    // только замер
+            ? MLXArray.zeros([1, 4 * cfg.nEmbd], dtype: x.dtype) : relu(pj(xk, p+"key.weight"))
+        cmixStepProbe?(layer, h)
+        if RWKVAblation.skipCmixValueDecode { return MLXArray.zeros(x.shape, dtype: x.dtype) }   // только замер
         return pj(h * h, p+"value.weight")
     }
 

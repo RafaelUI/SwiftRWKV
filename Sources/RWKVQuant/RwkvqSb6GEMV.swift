@@ -37,10 +37,16 @@ import MLXFast
 /// (свип bench_kernel3_protoD.py): подгруппа из 32 потоков ведёт RS строк,
 /// в threadgroup NSG подгрупп.
 func rwkvqSb6GEMVConfig(outFeatures OUT: Int, inFeatures IN: Int, xbits: Int) -> (nsg: Int, rs: Int) {
+    if let o = rwkvqSb6GEMVConfigOverride?(OUT, IN, xbits) { return o }
     if OUT >= 32768 { return (4, 4) }                       // head
     if OUT >= 8192 { return xbits == 0 ? (2, 2) : (4, 4) }  // cmix key
     return (4, 4)                                           // tmix / cmix value
 }
+
+/// Переопределение (NSG, RS) по форме (OUT, IN, xbits) — для замеров (12.12, задача 2);
+/// nil у замыкания или его результата — таблица выше. Выход от (NSG, RS) не зависит
+/// ПОБИТНО: порядок сложения на строку тот же (блоки p = lane, lane+32, …, simd_sum).
+public nonisolated(unsafe) var rwkvqSb6GEMVConfigOverride: ((Int, Int, Int) -> (nsg: Int, rs: Int)?)? = nil
 
 private struct Sb6GemvKey: Hashable {
     let inFeatures: Int

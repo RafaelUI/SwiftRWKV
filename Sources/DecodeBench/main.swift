@@ -132,6 +132,11 @@ struct Args {
     var batchArm = "batch"
     var wdecayBench: String? = nil
     var wdecayTrain = false
+    var skipCmixValue = false
+    var skipCmixKey = false
+    var sb6Sweep = false
+    var sb6CountPath: String? = nil
+    var sb6Cfg: String? = nil
     /// Шаг QLoRA над базой из .rwkvq: время и память по длинам (TrainBench.swift).
     var trainBench: String? = nil
     var tb = TrainBenchOptions()
@@ -184,6 +189,11 @@ func parseArgs() -> Args {
         case "--arm": a.batchArm = it.next() ?? a.batchArm
         case "--wdecay-bench": a.wdecayBench = it.next()
         case "--wdecay-train": a.wdecayTrain = true
+        case "--sb6-sweep": a.sb6Sweep = true; _ = it.next()
+        case "--sb6-count": a.sb6CountPath = it.next()
+        case "--sb6-cfg": a.sb6Cfg = it.next()   // value=NxR,key=NxR,tmix=NxR (форма: value — IN > OUT, key — OUT > IN, tmix — OUT == IN)
+        case "--skip-cmix-key": a.skipCmixKey = true       // абляция: up-проекция cmix на декоде → нули
+        case "--skip-cmix-value": a.skipCmixValue = true   // абляция: down-проекция cmix на декоде → нули
         case "--train-bench": a.trainBench = it.next()
         case "--tb-profile": a.tb.profile = true
         case "--tb-seq": a.tb.sequential = true
@@ -1231,6 +1241,21 @@ if let path = args.appBench {
     exit(0)
 }
 
+if args.sb6Sweep { sb6Sweep(args); exit(0) }
+if let p = args.sb6CountPath { try sb6Count(p); exit(0) }
+if let s = args.sb6Cfg {
+    var m: [String: (nsg: Int, rs: Int)] = [:]
+    for part in s.split(separator: ",") {
+        let kv = part.split(separator: "="), nr = kv[1].split(separator: "x")
+        m[String(kv[0])] = (Int(nr[0])!, Int(nr[1])!)
+    }
+    rwkvqSb6GEMVConfigOverride = { out, inF, _ in
+        if out >= 32768 { return nil }                       // голова — как было
+        return m[inF > out ? "value" : out > inF ? "key" : "tmix"]
+    }
+}
+RWKVAblation.skipCmixValueDecode = args.skipCmixValue
+RWKVAblation.skipCmixKeyDecode = args.skipCmixKey
 if let path = args.wdecayBench {
     try wdecayBench(path, args)
     exit(0)

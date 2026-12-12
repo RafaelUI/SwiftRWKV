@@ -296,6 +296,10 @@ public final class X070Backbone {
     /// rwkv-metal 0.5.0; прежнее округление к типу модели — `.rounded`. Флаг
     /// живой — A/B в одном процессе; запись пересобирает собранный шаг.
     public var wkvDecay: WKVDecay = .inKernel { didSet { stepVersion &+= 1 } }
+    /// Зонд шага декода (замер, 12.12): вызывается с номером слоя и relu(key(xk))
+    /// cmix — до возведения в квадрат. nil — нет. В собранном шаге вызывается
+    /// только при трассировке: зонд ставится вместе с `useCompiledStep = false`.
+    var cmixStepProbe: ((Int, MLXArray) -> Void)? = nil
     /// LoRA-адаптеры по таргету: "blocks.L.tmix.r_proj" и т.п.
     var loraA: [String: MLXArray] = [:] { didSet { stepVersion &+= 1 } }      // [rank, in]
     var loraB: [String: MLXArray] = [:] { didSet { stepVersion &+= 1 } }      // [out, rank]
