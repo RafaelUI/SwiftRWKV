@@ -130,6 +130,8 @@ struct Args {
     var batchBench: String? = nil
     var batchN = 4
     var batchArm = "batch"
+    var wdecayBench: String? = nil
+    var wdecayTrain = false
     /// Шаг QLoRA над базой из .rwkvq: время и память по длинам (TrainBench.swift).
     var trainBench: String? = nil
     var tb = TrainBenchOptions()
@@ -180,6 +182,8 @@ func parseArgs() -> Args {
         case "--batch-bench": a.batchBench = it.next()
         case "--batch": a.batchN = Int(it.next() ?? "") ?? a.batchN
         case "--arm": a.batchArm = it.next() ?? a.batchArm
+        case "--wdecay-bench": a.wdecayBench = it.next()
+        case "--wdecay-train": a.wdecayTrain = true
         case "--train-bench": a.trainBench = it.next()
         case "--tb-profile": a.tb.profile = true
         case "--tb-seq": a.tb.sequential = true
@@ -1224,6 +1228,11 @@ if let path = args.gemvMicro {
 
 if let path = args.appBench {
     try appBench(path, args)
+    exit(0)
+}
+
+if let path = args.wdecayBench {
+    try wdecayBench(path, args)
     exit(0)
 }
 
