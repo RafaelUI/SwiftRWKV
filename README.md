@@ -89,7 +89,7 @@ Swift Package Manager:
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/RafaelUI/SwiftRWKV", from: "0.4.2"),
+    .package(url: "https://github.com/RafaelUI/SwiftRWKV", from: "0.5.0"),
 ],
 targets: [
     .target(name: "YourApp", dependencies: [
@@ -107,16 +107,37 @@ Or in Xcode: **File → Add Package Dependencies…** → paste the repo URL.
 CI builds the library, executables and tests on a clean machine with Xcode 26.3
 (Swift 6.2); development is on newer Xcode. Tests need Apple Silicon with Metal.
 
-On `main`, not yet tagged: **the WKV decay `w` is computed in float32 by
-default** (`wkvDecay = .inKernel`), as the official kernel and rwkv-metal 0.5.0
-do; before, it was rounded to the model dtype, which in bfloat16 made ~40 % of
-the decays exactly 1.0. Float32 models are unaffected; on bfloat16 the logits
-move by ~2e-3 relative. `wkvDecay = .rounded` restores the previous arithmetic
-(for adapters and states trained with it). See "The decay `w` is computed in
-float32" in `docs/Inference.md`.
+The latest tag is `0.5.0`. Two changes of default arithmetic and one of decode
+speed — each with a switch back:
 
-The latest tag is `0.4.2`. It adds, without changing default behaviour
-(outputs are bit-identical to `0.4.1` unless you opt in):
+- **The WKV decay `w` is computed in float32** (`wkvDecay = .inKernel`), as
+  the official kernel and rwkv-metal 0.5.0 do; before, it was rounded to the
+  model dtype, which in bfloat16 made ~40 % of the decays exactly 1.0. Float32
+  models are unaffected; on bfloat16 the logits move by ~2e-3 relative.
+  `wkvDecay = .rounded` restores the previous arithmetic (for adapters and
+  states trained with it). See "The decay `w` is computed in float32" in
+  `docs/Inference.md`.
+- **The FFN value projection of a `.rwkvq` model skips zero inputs on
+  decode** (`sparseValue: true` at load, `sparseValueDecode`): its input
+  relu(key)² is 85–88 % zeros, and the value matrix is held by input channel
+  (the same bytes, relayouted while reading, instead of the file's layout).
+  Decode, M4 Air: `compression` 1.5B 12.5 → 10.6 ms/token (−16 %), 2.9B
+  24.2 → 19.4–20.0, 7B 50.7–51.2 → 44.7; `reduction` 0.4B 6.25–6.30 →
+  5.74–5.78. Memory, load peak and prefill do not change (prefill and
+  training dequantise bit-for-bit as before); decode logits move by the
+  summation order, KL 2–4e-7, perplexity unchanged. `sparseValue: false`
+  keeps the previous layout and kernel.
+- **The short-pass threshold of `compression`** (prompts of a few tokens run
+  through the decode kernels) is min(12, D / 160) rows, at least 4 — measured
+  where the kernels stop beating dequantise-and-matmul.
+
+Also: a state file of RWKV-PEFT written by rwkv-metal 0.5.0
+(`save_official_state`, fp32 and bf16) reads bit-for-bit with
+`StateFile.importPEFT`, and the file `exportPEFT` writes reads bit-for-bit
+there; checked by `PEFTStateMetalTests`.
+
+`0.4.2` added, without changing default behaviour (outputs bit-identical to
+`0.4.1` unless you opt in):
 
 - **Chunked prefill with a per-layer barrier** (`prefillChunkTokens`):
   peak memory no longer grows with the prompt. On 2.9B `.rwkvq` a
