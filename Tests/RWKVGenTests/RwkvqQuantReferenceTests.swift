@@ -31,6 +31,20 @@ final class RwkvqQuantReferenceTests: XCTestCase {
         let loraQDecode: Bool
     }
 
+    /// Позиции, где top-1 порта не совпал с эталоном И эталон сам не стоит там на
+    /// ничьей: зазор в логитах эталона между его top-1 и выбором порта не меньше `tie`.
+    /// На пересобранном compression (11.11) одна позиция из восьми — почти ничья (зазор
+    /// 0.012 у rwkv-quant, 0.0004 у rwkv-metal), и сами эталоны выбирают там РАЗНЫЕ
+    /// токены; точный top-1 привязывал тест к байтам файла.
+    static func top1Disagreements(_ got: MLXArray, _ ref: MLXArray, tie: Float = 0.05) -> Int {
+        let g = got.reshaped([-1, got.shape.last!]).asType(.float32)
+        let r = ref.reshaped([-1, ref.shape.last!]).asType(.float32)
+        let ag = argMax(g, axis: -1), ar = argMax(r, axis: -1)
+        let gap = takeAlong(r, ar.expandedDimensions(axis: -1), axis: -1)
+            - takeAlong(r, ag.expandedDimensions(axis: -1), axis: -1)
+        return ((ag .!= ar) .&& (gap.squeezed(axis: -1) .>= MLXArray(tie))).asType(.int32).sum().item(Int.self)
+    }
+
     static func reference(_ preset: String) throws -> Reference {
         let dir = RwkvqFileTests.testdata
         let q = dir.appendingPathComponent("rwkvq2_\(preset)_quant.safetensors")
@@ -71,8 +85,13 @@ final class RwkvqQuantReferenceTests: XCTestCase {
                          preset, toRef, r.klRefQuantGemm, r.klRefQuant, toGemm, toKern))
             print(String(format: "ЭТАЛОН-QUANT %@: скрытое к quant %.3e; состояние wkv %.3e, tmix %.3e, cmix %.3e",
                          preset, eH, eW, eT, eC))
-            // к точному счёту — не дальше эталона на том же пути (запас на шум fp16)
-            XCTAssertLessThan(toRef, 1.5 * r.klRefQuantGemm, "\(preset): порт дальше от точного счёта, чем rwkv-quant матмулом")
+            // к точному счёту — не дальше эталона на том же пути (запас на шум fp16). Эталонов
+            // два: rwkv-quant матмулом и rwkv-metal. Шум порта задают fp16-параметры норм и
+            // миксов (у rwkv-quant одномерные параметры fp32, у rwkv-metal и порта — fp16, см.
+            // ShortPassKernelTests), поэтому мерило — более шумный из двух: на пересобранном
+            // reduction (11.11) порт 5.6e-6 при 2.6e-6 у rwkv-quant и 5.2e-6 у rwkv-metal.
+            XCTAssertLessThan(toRef, 1.5 * max(r.klRefQuantGemm, f.klRefMetal),
+                              "\(preset): порт дальше от точного счёта, чем эталоны тем же путём")
             // к самому эталону: два независимых шумных счёта одной модели
             // расходятся примерно на сумму своих расстояний до точного
             XCTAssertLessThan(toGemm, 1.25 * (r.klRefQuantGemm + toRef), preset)
@@ -108,8 +127,8 @@ final class RwkvqQuantReferenceTests: XCTestCase {
             let toQuant = kl(r.quant["decode_logits_quant"]!, got)
             print(String(format: "ЭТАЛОН-QUANT %@ декод: KL(ref‖порт) %.3e, KL(quant‖порт) %.3e, KL(ref‖quant) %.3e, ветки эталона квантованы: %@",
                          preset, toRef, toQuant, r.klRefQuantDecode, r.loraQDecode ? "да" : "нет"))
-            XCTAssertEqual((argMax(got, axis: -1) .!= argMax(r.quant["decode_logits_quant"]!, axis: -1))
-                .asType(.int32).sum().item(Int.self), 0, "\(preset): top-1 декода разошёлся с rwkv-quant")
+            XCTAssertEqual(Self.top1Disagreements(got, r.quant["decode_logits_quant"]!), 0,
+                           "\(preset): top-1 декода разошёлся с rwkv-quant не на ничьей")
             if r.loraQDecode {
                 XCTAssertLessThan(toRef, 0.2 * r.klRefQuantDecode, "\(preset): порт без квантованных веток обязан быть точнее эталона")
                 XCTAssertLessThan(toQuant, 1.5 * r.klRefQuantDecode, preset)

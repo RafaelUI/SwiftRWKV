@@ -49,8 +49,8 @@ echo "── типы ──"
 run "плотные параметры по умолчанию bf16" \
     "$LD" 'paramDType: DType = .float16,' 'paramDType: DType = .bfloat16,'
 run "emb деквантуется в bf16 (и лишь потом приводится)" \
-    "$LD" 'try sidecar.dequantize("emb.weight", dtype: computeDType)' \
-          'try sidecar.dequantize("emb.weight", dtype: .bfloat16)'
+    "$LD" 'weights["emb.weight"] = try small.dequantize("emb.weight", dtype: computeDType)' \
+          'weights["emb.weight"] = try small.dequantize("emb.weight", dtype: .bfloat16)'
 run "ветки и нормы деквантуются в bf16" \
     "$FC" 'try dequantize(worldKey, dtype: computeDType)' 'try dequantize(worldKey, dtype: .bfloat16)'
 run "база по умолчанию — прежний путь (без приведения)" \

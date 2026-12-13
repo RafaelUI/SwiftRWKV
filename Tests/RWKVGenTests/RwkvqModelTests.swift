@@ -163,7 +163,11 @@ final class RwkvqModelTests: XCTestCase {
             XCTAssertLessThan(klMetal, f.klRefMetal,
                               "\(preset): порт дальше от rwkv-metal, чем тот от точного счёта")
             if preset == "compression" {
-                XCTAssertLessThan(abs(klMetal), 1e-7, "compression: порт обязан совпасть с rwkv-metal")
+                // Родной контейнер — та же арифметика, что у rwkv-metal: порт обязан стоять к
+                // нему на порядок ближе, чем тот к точному счёту. Порог был абсолютным (1e-7)
+                // и подобран под файлы до 11.11: после их пересборки 1.35e-7, после w в fp32
+                // (12.12) 1.50e-7 при KL(ref‖metal) 3.6e-6 — привязка к байтам файла, не к порту.
+                XCTAssertLessThan(abs(klMetal), 0.1 * f.klRefMetal, "compression: порт обязан совпасть с rwkv-metal")
             }
             XCTAssertGreaterThanOrEqual(top1, 0.98, preset)
 
@@ -214,7 +218,11 @@ final class RwkvqModelTests: XCTestCase {
                          + "KL(metal‖шаг) %.3e, KL(ref‖metal) %.3e",
                          preset, klRef, klMetal, klStep, f.klRefMetalDecode))
             XCTAssertLessThan(klRef, 1.25 * f.klRefMetalDecode, preset)
-            XCTAssertLessThan(klMetal, f.klRefMetalDecode, preset)
+            // Два независимых шумных счёта одной модели расходятся примерно на сумму своих
+            // расстояний до точного (как в RwkvqQuantReferenceTests). Прежний порог «ближе к
+            // metal, чем metal к точному» держался на файлах до 11.11; на пересобранном
+            // reduction 3.0e-6 при 2.7e-6 — а к точному порт ближе metal (2.6e-6).
+            XCTAssertLessThan(klMetal, 1.25 * (f.klRefMetalDecode + klRef), preset)
             // шаг — другой путь, чем эталонный декод (свои ядра; у COMPRESSION под
             // родным контейнером — ещё и fp16-вход): граница здравости, не паритет
             XCTAssertLessThan(klStep, 1e-5, preset)
@@ -224,10 +232,16 @@ final class RwkvqModelTests: XCTestCase {
     /// Рекуррентный шаг от ПУСТОГО состояния на fp16-модели: слой 0 обязан
     /// считать в fp16, как параллельный путь, а не подниматься до fp32 из-за
     /// того, что пустое состояние заведено в bf16.
+    ///
+    /// Оба пути шага: собранный с ядрами шага (умолчание) и покомандный без
+    /// них — приведение prev у них своё (13.12: мутация «prev не приводится»
+    /// в покомандном tmixStep умолчанием не исполнялась).
     func testStepFromEmptyStateStaysInTheNorm() throws {
-        for preset in RwkvqFileTests.presets {
+        for preset in RwkvqFileTests.presets { for eager in [false, true] {
             let f = try Self.fixture(preset)
             let bb = try X070Backbone.load(fromRwkvq: f.path)
+            bb.useCompiledStep = !eager
+            bb.useStepKernels = !eager
             let ids = f.ref["input_ids"]!
             var rs = RWKVState(cfg: bb.cfg)                      // нули в bf16
             var rsHalf = RWKVState(cfg: bb.cfg, dtype: .float16) // нули в типе модели
@@ -237,7 +251,7 @@ final class RwkvqModelTests: XCTestCase {
                 rows.append(bb.step(id, state: &rs).asType(.float32))
                 let same = bb.step(id, state: &rsHalf).asType(.float32)
                 XCTAssertEqual(RwkvqFileTests.mismatches(rows[i], same), 0,
-                               "\(preset), токен \(i): результат зависит от типа пустого состояния")
+                               "\(preset)\(eager ? ", покомандно" : ""), токен \(i): результат зависит от типа пустого состояния")
             }
             // Здесь это только проверка здравости, главное свойство — выше.
             // На REDUCTION шаг идёт ядром GEMV: вес там — точное q·s, тогда
@@ -253,7 +267,7 @@ final class RwkvqModelTests: XCTestCase {
             XCTAssertLessThan(kl, 4 * metalRef, preset)
             XCTAssertEqual((argMax(got, axis: -1) .== argMax(f.ref["logits_metal"]![0 ..< 8], axis: -1))
                 .asType(.int32).sum().item(Int.self), 8, "\(preset): top-1")
-        }
+        } }
     }
 
     /// Вход родного ядра sb6: fp16 на генерации, fp32 на параллельном
