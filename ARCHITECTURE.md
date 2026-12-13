@@ -349,9 +349,10 @@ option exists rather than the behaviour simply changing. *(Since 09–11.10 the
 recurrent step needs neither: GEMV kernels read the packed codes directly — sym
 and sb6, the latter held in the file's K3 interleave — so the transient remains
 only on the parallel pass, where QLoRA needs it. Since 13.12 the FFN value
-matrices of sb6 are held by input channel instead of K3 — same bytes, relayouted
-while reading — so the step can skip the zero inputs of relu(key)²; the parallel
-pass dequantises from that layout bit-for-bit as from K3.)*
+matrices (sb6 and 6-bit sym) are held by input channel instead of the file's
+interleave — same bytes, relayouted while reading — so the step can skip the
+zero inputs of relu(key)²; the parallel pass dequantises from that layout
+bit-for-bit as from the interleave.)*
 
 ---
 

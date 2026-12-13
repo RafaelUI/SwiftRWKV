@@ -591,7 +591,7 @@ Both current rwkv-quant presets open this way:
 | preset | projections, FFN, head | how they are computed |
 |---|---|---|
 | `compression` | `sb6`, 4–6 bit, block 32 | decode: a GEMV kernel over the compressed codes, no dense matrix; the FFN value projection through a sparse kernel that skips zero inputs (see below). Parallel pass: dequantised by one Metal kernel per call, then an fp16 matmul. With `useNativeKernel: true`: relayouted once into MLX's quantised container, `quantizedMM` on both paths |
-| `reduction` | `sym` (Q6_K-like), 6 and 8 bit, block 16 | decode: a GEMV kernel over the compressed codes, no dense matrix. Parallel pass: dequantised by one Metal kernel per call, then an fp16 matmul — MLX's quantised matmul has no block-16 group, and an inexact relayout would be a different base under the same name |
+| `reduction` | `sym` (Q6_K-like), 6 and 8 bit, block 16 | decode: a GEMV kernel over the compressed codes, no dense matrix; the 6-bit FFN value projection through a sparse kernel that skips zero inputs (see below). Parallel pass: dequantised by one Metal kernel per call, then an fp16 matmul — MLX's quantised matmul has no block-16 group, and an inexact relayout would be a different base under the same name |
 
 Everything else in the file (norms, token-shift mixes, the low-rank branches)
 is unpacked once at load into dense parameters. A target the file keeps dense —
@@ -788,7 +788,7 @@ on one model unless stated):
 - **r/k/v of a layer go through one kernel launch** (`rwkvqSymFuseRKV`):
   bit-equal to three launches and free of extra memory. No measurable gain
   here (22.69 → 22.56 ms at 1.5B).
-- **The FFN value projection of `compression` skips zero inputs**
+- **The FFN value projection skips zero inputs** (both presets)
   (`sparseValueDecode`, on by default). Its input is relu(key)², and on decode
   85–88 % of it is exactly zero. The kernel skips a block of 32 input channels
   that is all zero and, in the rest, reads the codes of non-zero channels only.
@@ -808,9 +808,23 @@ on one model unless stated):
   not change; load takes 0.05–0.09 s longer. KL to the GEMV
   path 2–4e-7 at 1.5B and 2.9B, 1.7e-7 at 7B — ten times below the noise floor
   of the format itself (dequantise + matmul against GEMV: 3–4e-6), top-1 the
-  same on 511–512 of 512 tokens. `sparseValue: false` keeps value in K3 and on
-  the GEMV kernel; `useNativeKernel: true` and `reduction` (`sym`) are not
-  affected.
+  same on 511–512 of 512 tokens. Perplexity by the recurrent step over a mixed
+  text (27 chunks of Russian, English, Serbian, code and Chinese, 13.2k tokens):
+  1.5B 8.1785 against 8.1784, 2.9B 7.2452 / 7.2452, 7B 6.4677 / 6.4677 — the
+  mean NLL difference per token is within ±2e-5 with zero inside every 95 %
+  interval of the whole text.
+  `reduction` (`sym`, 6-bit FFN) gets the same treatment with its own kernel
+  and layout (block 16; the two halves of a 32-channel pair have their own
+  scales): dequantisation is bit-for-bit the interleave's in all three output
+  types, KL to the sym GEMV 3e-7. One launch of the value projection, 85 %
+  zeros: 149 → 39 µs at the 1.5B shape, 223 → 63 at 2.9B, 563 → 150 at 7B;
+  whole-model decode 0.4B 6.25–6.30 → 5.74–5.78 ms/token (−8…−9 %), 0.1B
+  2.89–2.91 → 2.79–2.83, perplexity 10.5456 / 10.5456 on the same text.
+  `sparseValue: false` keeps value in the file's interleave and on the GEMV
+  kernel; `useNativeKernel: true` is not affected.
+  The short pass threshold of `compression` moved with it: kernels now beat
+  dequantise-and-matmul up to T ≈ 13 at 1.5B and 2.9B, 14.5 at 7B, 5–6 at
+  0.1B, so it is min(12, D / 160), at least 4 (was D / 256).
 
 **Generation is pipelined** (`GenerationConfig.pipelined`, on by default;
 `DecodePipeline` for a hand-written loop) — a port of rwkv-quant's
