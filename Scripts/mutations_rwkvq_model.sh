@@ -39,8 +39,8 @@ run "плотная цель берёт вес соседней проекции
     "$RB" 'let raw = try? sidecar.dequantize(world, dtype: .bfloat16) else {' \
           'let raw = try? sidecar.dequantize(world.replacingOccurrences(of: "blocks.0.att.output", with: "blocks.1.att.output"), dtype: .bfloat16) else {'
 run "удерживается вся база, а не нужные ключи" \
-    "$RB" 'rwkvqSidecar = fullyNative ? nil : sidecar.pruned(keeping: needed)' \
-          'rwkvqSidecar = fullyNative ? nil : sidecar'
+    "$RB" ': sidecar.pruned(keeping: needed).fusingSym(' \
+          ': sidecar.fusingSym('
 run "цель вне файла не проверяется до сборки" \
     "$LD" 'if let first {' 'if let first, first.isEmpty {'
 
@@ -54,21 +54,25 @@ run "emb деквантуется в bf16 (и лишь потом приводи
 run "ветки и нормы деквантуются в bf16" \
     "$FC" 'try dequantize(worldKey, dtype: computeDType)' 'try dequantize(worldKey, dtype: .bfloat16)'
 run "база по умолчанию — прежний путь (без приведения)" \
-    "$LD" 'baseDType: DType? = .float16,
-                            useNativeKernel: Bool = true) throws -> X070Backbone {
-        try load(fromSidecar: try RwkvqSidecar.open(path)' \
-          'baseDType: DType? = nil,
-                            useNativeKernel: Bool = true) throws -> X070Backbone {
-        try load(fromSidecar: try RwkvqSidecar.open(path)'
+    "$LD" 'paramDType: DType = .float16,
+                            baseDType: DType? = .float16,
+                            useNativeKernel: Bool = false,
+                            denseEmbedding: Bool = false,' \
+          'paramDType: DType = .float16,
+                            baseDType: DType? = nil,
+                            useNativeKernel: Bool = false,
+                            denseEmbedding: Bool = false,'
 run "деквант базы округляется в bf16" \
-    "$BB" 'if let dense = rwkvqWeight(wKey, base) {' 'if let dense = rwkvqWeight(wKey, .bfloat16) {'
+    "$BB" 'self.rwkvqWeight(wKey, dt)!' \
+          'self.rwkvqWeight(wKey, .bfloat16)!.asType(dt)'
 run "родное ядро получает вход в fp16" \
-    "$BB" '?? (rwkvqBaseDType == nil ? DType.float16 : DType.float32)' \
-          '?? DType.float16'
+    "$BB" 'let inType = rwkvqNativeInputDType ?? (half ? DType.float16 : DType.float32)' \
+          'let inType = rwkvqNativeInputDType ?? DType.float16'
 run "нормировка fp16 идёт ручной формулой" \
     "$BB" 'if x.dtype == .float16 || (fast && x.dtype == .float32) {' 'if x.dtype == .float64 || (fast && x.dtype == .float32) {'
 run "зажим scale обнуляется всегда (fp16)" \
-    "$NA" 'if exactScales, !arrayEqual' 'if false, !arrayEqual'
+    "$NA" 'let clamped = exactScales' \
+          'let clamped = false && exactScales'
 run "зажим scale: тип решает не сверка декванта" \
     "$NA" 'useHalf = arrayEqual(a, b).item(Bool.self)' 'useHalf = false'
 run "шаг: prev не приводится к типу fp16-модели" \

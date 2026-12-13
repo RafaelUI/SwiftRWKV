@@ -26,18 +26,18 @@ run() {
 echo "── Проекции ──"
 
 run "проекция минует общий путь" \
-    "$GEN" 'return projectForBlock(x, wKey, lora: String(wKey.dropLast(7)))' \
-           'return matmul(x, weightForBlock(wKey).transposed())'
+    "$GEN" 'return projectForBlock(x, wKey, lora: String(wKey.dropLast(7)), decode: true)' \
+          'return matmul(x, weightForBlock(wKey).transposed())'
 
 run "LoRA-цель проекции не передаётся" \
-    "$GEN" 'lora: String(wKey.dropLast(7)))' \
-           'lora: nil)'
+    "$GEN" 'lora: String(wKey.dropLast(7)), decode: true)' \
+          'lora: nil, decode: true)'
 
 # Ловится только тестом с КВАНТОВАННОЙ таблицей: по умолчанию она плотная,
 # и оба пути совпадают сами собой.
 run "таблица эмбеддингов читается напрямую" \
-    "$GEN" 'let emb = embedForBlock(MLXArray([Int32(id)])).reshaped([1, D])' \
-           'let emb = gg("emb.weight")[id].reshaped([1, D])'
+    "$GEN" 'let emb = embedForBlock(id).reshaped([1, D])' \
+          'let emb = gg("emb.weight")[id].reshaped([1, D])'
 
 echo
 echo "── Параллельный prefill и мост состояния ──"

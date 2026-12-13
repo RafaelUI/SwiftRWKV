@@ -72,9 +72,9 @@ echo
 echo "── Кодирование надмножества ──"
 
 run "состав слоёв в индекс не пишется" \
-    "$ENC" 'contract: config.contract,
+    "$ENC" 'contract: contract,
                                  sources: srcs)' \
-           'contract: config.contract)'
+          'contract: contract)'
 
 run "кодируются слои головы, а не заказанные" \
     "$ENC" 'RerankerHead.select(pairState, sources: srcs))' \
@@ -174,12 +174,12 @@ echo "── Контракт при обучении ──"
 # обучал голову, которую потом применяли с 384, — ошибок формы при этом не
 # возникает нигде.
 run "контракт при обучении не сверяется" \
-    "$TRAIN" 'let want = contract ?? trainCache.contract' \
-             'let want: [String: String] = [:]'
+    "$TRAIN" 'let want = expected(contract, cache: trainCache, model)' \
+          'let want: [String: String] = [:]'
 
 run "явное ожидание вызывающего игнорируется" \
-    "$TRAIN" 'let want = contract ?? trainCache.contract' \
-             'let want = trainCache.contract'
+    "$TRAIN" 'var c = contract ?? cache.contract' \
+          'var c = cache.contract'
 
 run "отложенный кэш не проверяется" \
     "$TRAIN" 'try evalCache.checkCompatible(head: model.head, contract: want)' \

@@ -17,10 +17,13 @@ run "пересчёт с записью через блок не отпуска�
 run "голова не отпускается после лосса" \
     "$SB" $'        eval(dx, loss)\n        bb.releaseStreamedHead()' $'        eval(dx, loss)'
 run "перечитанный вес без приведения к типу вычислений" \
-    "$WS" '            out[k] = v.asType(dtype)' '            out[k] = v'
+    "$WS" 'out[k] = dtype.map { v.asType($0) } ?? v' \
+          'out[k] = v'
 run "отпускается соседний блок" \
     "$WS" '        replace(s.fresh(s.byLayer[layer]))' '        replace(s.fresh(s.byLayer[(layer + 1) % s.byLayer.count]))'
 run "подкачка не включается (поток не задан)" \
-    "$WS" '        bb.weightStream = WeightStream(url: url, dtype: computeDType, byLayer: byLayer.map { $0.sorted() })' '        _ = byLayer'
+    "$WS" 'bb.weightStream = WeightStream(url: url, dtype: computeDType, byLayer: byLayer.map { $0.sorted() },
+                                       stem: ["emb.weight"], head: ["head.weight"], prefixed: false)' \
+          '_ = byLayer'
 run "не-модель принимается" \
     "$WS" '        else { throw WeightStreamingError.notAModel(url.lastPathComponent) }' '        else { return X070Backbone(weights: w, cfg: X070Config(nLayer: 1, nEmbd: 64, vocab: 64)) }'

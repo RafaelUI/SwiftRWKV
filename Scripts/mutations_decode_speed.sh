@@ -35,7 +35,8 @@ run "собранный префилл не сверяет версию" \
 run "кеш длин префилла без потолка" \
     "$GN" '&& compiledPrefillLengths.count >= compiledPrefillMaxLengths) {' '&& compiledPrefillLengths.count >= Int.max) {'
 run "короткий промпт уходит в собранный префилл" \
-    "$GN" 'if useCompiledPrefill, ids.count >= compiledPrefillMinTokens,' 'if useCompiledPrefill, ids.count >= 1,'
+    "$GN" 'if atStart, !lowMemory, useCompiledPrefill, ids.count >= compiledPrefillMinTokens,' \
+          'if atStart, !lowMemory, useCompiledPrefill, ids.count >= 1,'
 run "bf16-модель признаётся собираемой" \
     "$BB" 'for (k, v) in w where v.dtype == .bfloat16 {' 'for (k, v) in w where v.dtype == .float64 {'
 run "модель с адаптерами признаётся собираемой" \

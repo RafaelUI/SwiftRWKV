@@ -34,10 +34,12 @@ run "префикс берётся от первого документа для
 run "проверка словаря снята" \
     "$INF" 'if start == 0 { try RerankEncoder.checkVocab(model, Array(seqs)) }
             let (idx, mask, endIdx) = RerankEncoder.batchIds(
-                Array(seqs), bucket: enc.lengthBucket)
+                Array(seqs), bucket: enc.lengthBucket,
+                minT: enc.lengthBucketMinTokens)
             let s = model(idx' \
-           'let (idx, mask, endIdx) = RerankEncoder.batchIds(
-                Array(seqs), bucket: enc.lengthBucket)
+          'let (idx, mask, endIdx) = RerankEncoder.batchIds(
+                Array(seqs), bucket: enc.lengthBucket,
+                minT: enc.lengthBucketMinTokens)
             let s = model(idx'
 
 echo
@@ -47,25 +49,49 @@ echo "── Индекс ──"
 # ОДНОМУ запросу без документа. Числа выходят правдоподобные и одинаковые
 # для всех кандидатов — то есть ранжирование становится случайным.
 run "хвост считается без состояния префикса" \
-    "$INF" 'let s = model(idx, mask: mask, endIdx: endIdx, state: sub)' \
-           'let s = model(idx, mask: mask, endIdx: endIdx)'
+    "$INF" 'bucket: enc.lengthBucket, minT: enc.lengthBucketMinTokens)
+            let s = model(idx, mask: mask, endIdx: endIdx, state: sub)' \
+          'bucket: enc.lengthBucket, minT: enc.lengthBucketMinTokens)
+            let s = model(idx, mask: mask, endIdx: endIdx)'
 
 run "подмножество документов игнорируется, берутся первые" \
     "$INF" 'let sub = index.state.gather(part).asType(.float32)' \
            'let sub = index.state[0 ..< part.count].asType(.float32)'
 
 run "в индекс кладётся состояние ПАРЫ, а не префикса" \
-    "$INF" 'RerankEncoder.prefixIds(tokenizer, enc, instruct: ins, document: $0)' \
-           'RerankEncoder.prefixIds(tokenizer, enc, instruct: ins, document: $0)
-                + RerankEncoder.suffixIds(tokenizer, enc, document: $0, query: "")'
+    "$INF" 'RerankEncoder.prefixIds(tokenizer, enc, instruct: ins, document: $0)
+            }
+            if start == 0 { try RerankEncoder.checkVocab(model, Array(seqs)) }
+            let (idx, mask, endIdx) = RerankEncoder.batchIds(
+                Array(seqs), bucket: enc.lengthBucket,
+                minT: enc.lengthBucketMinTokens)
+            var st = model.encode(idx, mask: mask, endIdx: endIdx)
+            if let dtype { st = st.asType(dtype) }
+            parts.append' \
+          'RerankEncoder.prefixIds(tokenizer, enc, instruct: ins, document: $0)
+                + RerankEncoder.suffixIds(tokenizer, enc, document: $0, query: "")
+            }
+            if start == 0 { try RerankEncoder.checkVocab(model, Array(seqs)) }
+            let (idx, mask, endIdx) = RerankEncoder.batchIds(
+                Array(seqs), bucket: enc.lengthBucket,
+                minT: enc.lengthBucketMinTokens)
+            var st = model.encode(idx, mask: mask, endIdx: endIdx)
+            if let dtype { st = st.asType(dtype) }
+            parts.append'
 
 run "индекс строится с умолчательной инструкцией" \
-    "$INF" 'let ins = instruct ?? config.instruct
-        let enc = config.encode
-        if enc.cacheLimitGB > 0 {' \
-           'let ins = defaultRerankInstruct
-        let enc = config.encode
-        if enc.cacheLimitGB > 0 {'
+    "$INF" 'progress: ((Int, Int) -> Void)? = nil) throws -> DocIndex {
+        guard !docs.isEmpty else { throw RerankServeError.emptyIndex }
+        guard config.encode.template.docFirst else {
+            throw RerankServeError.indexRequiresDocFirst
+        }
+        let ins = instruct ?? config.instruct' \
+          'progress: ((Int, Int) -> Void)? = nil) throws -> DocIndex {
+        guard !docs.isEmpty else { throw RerankServeError.emptyIndex }
+        guard config.encode.template.docFirst else {
+            throw RerankServeError.indexRequiresDocFirst
+        }
+        let ins = config.instruct'
 
 run "пачки индекса склеиваются в обратном порядке" \
     "$INF" 'let state = parts.count == 1 ? parts[0]
@@ -77,24 +103,31 @@ echo
 echo "── Контракт ──"
 
 run "контракт индекса не проверяется вовсе" \
-    "$INF" 'try index.check(cfg)' 'if false { try index.check(cfg) }'
+    "$INF" 'instruct: String? = nil) throws -> [Float] {
+        try index.check(prefixContract(instruct: instruct))' \
+          'instruct: String? = nil) throws -> [Float] {
+        if false { try index.check(prefixContract(instruct: instruct)) }'
 
 run "проверка контракта пропускает несовпадение" \
     "$INF" 'guard have == want else {' 'guard true else {'
 
 run "обрезка документа не входит в контракт префикса" \
-    "$INF" 'public static let prefixKeys = ["template", "instruct", "max_doc_tokens"]' \
-           'public static let prefixKeys = ["template", "instruct"]'
+    "$INF" 'public static let prefixKeys = ["template", "instruct", "max_doc_tokens",' \
+          'public static let prefixKeys = ["template", "instruct",'
 
 run "инструкция не входит в контракт префикса" \
-    "$INF" 'public static let prefixKeys = ["template", "instruct", "max_doc_tokens"]' \
-           'public static let prefixKeys = ["template", "max_doc_tokens"]'
+    "$INF" 'public static let prefixKeys = ["template", "instruct", "max_doc_tokens",' \
+          'public static let prefixKeys = ["template", "max_doc_tokens",'
 
 run "индекс строится и при query_first" \
-    "$INF" 'guard config.encode.template.docFirst else {
+    "$INF" 'progress: ((Int, Int) -> Void)? = nil) throws -> DocIndex {
+        guard !docs.isEmpty else { throw RerankServeError.emptyIndex }
+        guard config.encode.template.docFirst else {
             throw RerankServeError.indexRequiresDocFirst
         }' \
-           'if false { throw RerankServeError.indexRequiresDocFirst }'
+          'progress: ((Int, Int) -> Void)? = nil) throws -> DocIndex {
+        guard !docs.isEmpty else { throw RerankServeError.emptyIndex }
+        if false { throw RerankServeError.indexRequiresDocFirst }'
 
 echo
 echo "── Чекпоинт ──"
@@ -136,10 +169,12 @@ echo
 echo "── Индекс на диске ──"
 
 run "тексты документов не пишутся" \
-    "$INF" 'md["docs"] = String(data: try JSONEncoder().encode(docs),
-                            encoding: .utf8) ?? "[]"' \
-           'md["docs"] = String(data: try JSONEncoder().encode([String]()),
-                            encoding: .utf8) ?? "[]"'
+    "$INF" 'md["format"] = Self.format
+        md["n_docs"] = String(docs.count)
+        md["docs"] = String(data: try JSONEncoder().encode(docs),' \
+          'md["format"] = Self.format
+        md["n_docs"] = String(docs.count)
+        md["docs"] = String(data: try JSONEncoder().encode([String]()),'
 
 run "контракт не пишется в файл индекса" \
     "$INF" 'var md = contract
@@ -155,12 +190,10 @@ run "склейка по слоям, а не по документам" \
            '"wkv": concatenated(wkv, axis: 0),'
 
 run "контракт в потоковый индекс не пишется" \
-    "$INF" 'var md = contract
-        md["format"] = DocIndex.format
-        md["n_docs"] = String(docs.count)' \
-           'var md = [String: String]()
-        md["format"] = DocIndex.format
-        md["n_docs"] = String(docs.count)'
+    "$INF" 'var md = prefixContract(instruct: ins)
+        md["format"] = DocIndex.format' \
+          'var md = [String: String]()
+        md["format"] = DocIndex.format'
 
 echo
 echo "── Пакетная выдача ──"

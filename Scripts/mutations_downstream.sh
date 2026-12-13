@@ -28,20 +28,20 @@ run "обёртка не снимает обучаемые слои" \
 run "обёртка не возвращает обучаемые слои" \
     "$BB" 'defer { trainLayers = saved }' 'defer { _ = saved }'
 run "оценка идёт дифференцируемым ядром" \
-    "$EM" 'let v = model.backbone.withoutGradientPath { model.embed(idx, poolIndex: pool) }' \
-          'let v = model.embed(idx, poolIndex: pool)'
+    "$EM" 'let v = model.backbone.withoutGradientPath { () -> MLXArray in' \
+          'let v = ({ (f: () -> MLXArray) -> MLXArray in f() }) { () -> MLXArray in'
 run "выдача идёт дифференцируемым ядром" \
-    "$ED" 'return model.backbone.withoutGradientPath { model.embed(idx, poolIndex: poolIdx)[0] }' \
-          'return model.embed(idx, poolIndex: poolIdx)[0]'
+    "$ED" 'return model.backbone.withoutGradientPath { model.embed(idx, poolIndex: poolIdx, role: role)[0] }' \
+          'return model.embed(idx, poolIndex: poolIdx, role: role)[0]'
 
 echo "── режимы обучения на квантованной базе ──"
 run "отказ срабатывает на плотной базе, а не на квантованной" \
-    "$ET" 'guard !model.backbone.rwkvqBackedKeys.isEmpty else { return nil }' \
-          'guard model.backbone.rwkvqBackedKeys.isEmpty else { return nil }'
+    "$ET" 'guard !bb.rwkvqBackedKeys.isEmpty else { return nil }' \
+          'guard bb.rwkvqBackedKeys.isEmpty else { return nil }'
 run ".full на квантованной базе разрешён" \
-    "$ET" 'case .frozen, .lora: return nil' 'case .frozen, .lora, .full: return nil'
-run ".topLayers на квантованной базе разрешён" \
-    "$ET" 'case .frozen, .lora: return nil' 'case .frozen, .lora, .topLayers: return nil'
+    "$ET" 'case .frozen, .lora, .state: return nil' \
+          'case .frozen, .lora, .state, .full: return nil'
+# Снята (13.12): «.topLayers на квантованной базе разрешён» — с unpackTopLayers верхние слои разворачиваются в плотные и .topLayers на квантованной базе разрешён намеренно (EmbeddingTrainable.unsupportedReason)
 run "режим .lora оставляет базу на прямом ядре" \
     "$ET" '            bb.trainLayers = Set(0 ..< bb.cfg.nLayer)
             return CompositeTrainableSet([LoRATrainableSet(bb), headSet])' \

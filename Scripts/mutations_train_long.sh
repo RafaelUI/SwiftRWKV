@@ -43,8 +43,8 @@ run "чекпоинт состояния: строка вместо колонк
 run "вклад dy в строку градиента: k вместо r" \
     "$WK" 'dst[j]  += dyi*r_sh[j];' 'dst[j]  += dyi*k_sh[j];'
 run "переключатель ядра не действует" \
-    "$WK" 'let kern = wkv7BackwardV2 ? ckptBwdKernelV2(H: H, T: T) : ckptBwdKernel(H: H, T: T)' \
-          'let kern = ckptBwdKernel(H: H, T: T)'
+    "$WK" 'let kern = wkv7BackwardV2 ? ckptBwdKernelV2(H: H, T: T, wRaw: wRaw)' \
+          'let kern = false ? ckptBwdKernelV2(H: H, T: T, wRaw: wRaw)'
 run "примелы идут в обратное ядро в своих типах" \
     "$WK" 'primals[0 ..< 6].map { $0.asType(.float32) } + [hCkpts, saFwd, dOut.asType(.float32), dH],' \
           'Array(primals[0 ..< 6]) + [hCkpts, saFwd, dOut.asType(.float32), dH],'
@@ -84,7 +84,8 @@ run "котангент по v_first не копится по слоям" \
 run "котангент по входу не доходит до нижнего блока" \
     "$SB" 'let needInput = l > first' 'let needInput = l > first + 1'
 run "лосс нормируется без батча" \
-    "$SB" 'let scale = MLXArray(Float(1) / Float(B * T))' 'let scale = MLXArray(Float(1) / Float(T))'
+    "$SB" 'let scale = MLXArray(Float(1) / Float(masked ? LoRAFinetune.lossTokens(batch.y) : B * T))' \
+          'let scale = MLXArray(Float(1) / Float(masked ? LoRAFinetune.lossTokens(batch.y) : T))'
 run "куски котангента головы склеены в обратном порядке" \
     "$SB" 'let dh = pieces.count == 1 ? pieces[0] : concatenated(pieces, axis: 1)' \
           'let dh = pieces.count == 1 ? pieces[0] : concatenated(pieces.reversed(), axis: 1)'
@@ -102,7 +103,8 @@ run "голова считается константой при обучаем�
     "$BB" 'var headIsConstant: Bool { loraA["head"] == nil && wOverride?["head.weight"] == nil }' \
           'var headIsConstant: Bool { loraA["head"] == nil }'
 run "лосс кусками нормируется без батча" \
-    "$LF" 'return total / Float(B * T0)' 'return total / Float(T0)'
+    "$LF" 'return total / Float(masked ? lossTokens(batch.y) : B * T0)' \
+          'return total / Float(masked ? lossTokens(batch.y) : T0)'
 run "в лосс идёт только последний кусок" \
     "$LF" 'total = total + piece([h[0..., from ..< to]])[0]' 'total = piece([h[0..., from ..< to]])[0]'
 run "цели куска берутся с начала последовательности" \
@@ -110,8 +112,10 @@ run "цели куска берутся с начала последовател
                 let piece' 'let targets = batch.y[0..., 0 ..< (to - from)].reshaped([-1]).asType(.int32)
                 let piece'
 run "кусок лосса не делится на батч (по блокам)" \
-    "$SB" 'let step = lossPieceTokens(chunk: lossChunk, batch: B, length: T)' \
-          'let step = lossPieceTokens(chunk: lossChunk, batch: 1, length: T)'
+    "$SB" 'lossTokens(batch.y) : B * T))
+        let step = lossPieceTokens(chunk: lossChunk, batch: B, length: T)' \
+          'lossTokens(batch.y) : B * T))
+        let step = lossPieceTokens(chunk: lossChunk, batch: 1, length: T)'
 run "кусок лосса считается на строку" \
     "$LF" 'chunk > 0 ? Swift.max(1, chunk / Swift.max(1, batch)) : length' 'chunk > 0 ? chunk : length'
 
@@ -157,8 +161,8 @@ run "куски по строкам не режутся" \
 run "неполный последний кусок потерян" \
     "$EO" 'while from < B {' 'while from + rows <= B {'
 run "пулинг куска взят с первых строк пачки" \
-    "$EO" 'out.append((gi, grp.idx[from ..< to], grp.pool[from ..< to]))' \
-          'out.append((gi, grp.idx[from ..< to], grp.pool[0 ..< to - from]))'
+    "$EO" 'out.append((gi, grp.idx[from ..< to], grp.pool[from ..< to], st?[from ..< to]))' \
+          'out.append((gi, grp.idx[from ..< to], grp.pool[0 ..< to - from], st?[from ..< to]))'
 run "векторы кусков собраны в обратном порядке" \
     "$EO" 'byGroup[part.group].append(model.embedFromTop(ins[c], poolIndex: part.pool))' \
           'byGroup[part.group].insert(model.embedFromTop(ins[c], poolIndex: part.pool), at: 0)'

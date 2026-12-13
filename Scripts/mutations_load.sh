@@ -49,7 +49,8 @@ run "чтение вперёд не просится" \
 echo
 echo "── порядок загрузки ──"
 run "r/k/v при чтении не сводятся (копия при подключении)" \
-    "$LD" 'only: { wanted.contains($0) }, fusingSym: groups)' 'only: { wanted.contains($0) }, fusingSym: [:])'
+    "$LD" 'only: { wanted.contains($0) }, fusingSym: groups,' \
+          'only: { wanted.contains($0) }, fusingSym: [:],'
 run "плотная фаза поднимает всю базу" \
     "$LD" 'let small = try RwkvqSidecar(rwkvq: p, only: { !wanted.contains($0) })' \
           'let small = try RwkvqSidecar(rwkvq: p, only: nil)'

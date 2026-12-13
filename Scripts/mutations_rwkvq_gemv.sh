@@ -35,8 +35,8 @@ run "6 бит: xbsum не по блокам 16" \
 run "строки входа перепутаны (N > 1)" \
     "$GV" '(device const float4*)(x + (n*NK + xi)*IN_C);' '(device const float4*)(x + xi*IN_C);'
 run "число строк не входит в ключ кэша ядер" \
-    "$GV" 'SymGemvKey(inFeatures: IN, outFeatures: OUT, bits: bits, rows: NN)' \
-          'SymGemvKey(inFeatures: IN, outFeatures: OUT, bits: bits, rows: 1)'
+    "$GV" 'SymGemvKey(inFeatures: IN, outFeatures: OUT, bits: bits, rows: NN, outPer: per,' \
+          'SymGemvKey(inFeatures: IN, outFeatures: OUT, bits: bits, rows: 1, outPer: per,'
 run "ядро берёт больше 4 строк" \
     "$GV" '&& rows >= 1 && rows <= rwkvqSymGEMVMaxRows' '&& rows >= 1'
 
@@ -45,9 +45,11 @@ echo "── где ядро включается ──"
 run "рекуррентный шаг идёт мимо ядра" \
     "$GN" 'lora: String(wKey.dropLast(7)), decode: true)' 'lora: String(wKey.dropLast(7)), decode: false)'
 run "ядро включается и на параллельном проходе" \
-    "$BB" 'if decode, rwkvqSymDecodeKernel, let world' 'if rwkvqSymDecodeKernel, let world'
+    "$BB" 'if decode || shortKernel, let world = rwkvqKeys[wKey], let sc = rwkvqSidecar {' \
+          'if let world = rwkvqKeys[wKey], let sc = rwkvqSidecar {'
 run "флаг ядра не читается" \
-    "$BB" 'if decode, rwkvqSymDecodeKernel, let world' 'if decode, let world'
+    "$BB" 'if rwkvqSymDecodeKernel, let y = rows(rwkvqSymGEMVMaxRows' \
+          'if let y = rows(rwkvqSymGEMVMaxRows'
 
 echo
 echo "Итог: смотри строки НЕ ПОЙМАНА выше."

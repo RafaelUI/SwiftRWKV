@@ -91,18 +91,19 @@ run "строка пишется по номеру в пачке, а не по �
              'let chunk = Data(bytes: src.baseAddress!.advanced(by: 0),'
 
 run "gather читает всегда строку 0" \
-    "$CACHE" 'let from = src.baseAddress!.advanced(by: r * rb)' \
-             'let from = src.baseAddress!.advanced(by: 0)'
+    "$CACHE" 'memcpy(to, src.baseAddress!.advanced(by: r * rb), rb)' \
+          'memcpy(to, src.baseAddress!.advanced(by: 0), rb)'
 
 run "переполнение fp16 не проверяется" \
     "$CACHE" 'if dtype == .float16 && maxAbs > 60000 {' 'if false {'
 
 run "несовместимый кэш принимается" \
-    "$CACHE" 'guard shape[1] == wantSrc else {' 'guard true else {'
+    "$CACHE" 'guard nSources == head.uniqueSources.count else {' \
+          'guard true else {'
 
 run "контракт кэша не сверяется" \
-    "$CACHE" 'if let have = index.contract[key], have != want {' \
-             'if let have = index.contract[key], false {'
+    "$CACHE" 'if let have = stored[key], have != want {' \
+          'if let have = stored[key], false {'
 
 echo
 echo "── Кодирование ──"

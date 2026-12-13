@@ -17,7 +17,10 @@ run "исключённые токены входят в лосс (как цел
 run "по блокам: делитель — все токены" \
     "$SB" 'let scale = MLXArray(Float(1) / Float(masked ? LoRAFinetune.lossTokens(batch.y) : B * T))' 'let scale = MLXArray(Float(1) / Float(B * T))'
 run "по блокам: маска не применяется" \
-    "$SB" $'                return [masked\n                    ? LoRAFinetune.maskedCrossEntropySum' $'                return [false\n                    ? LoRAFinetune.maskedCrossEntropySum'
+    "$SB" '        return masked
+            ? LoRAFinetune.maskedCrossEntropySum' \
+          '        return false
+            ? LoRAFinetune.maskedCrossEntropySum'
 # Мутант «маска включается и без отрицательных целей» равносилен: при всех целях
 # >= 0 маскированная сумма / число токенов = среднее (на тесте — даже побитно), его
 # не поймать и он ничего не ломает. Заменён на подсчёт вошедших токенов.

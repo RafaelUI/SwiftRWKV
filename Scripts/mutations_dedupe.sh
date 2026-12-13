@@ -17,4 +17,5 @@ run "верный индекс — номер строки, а не текста
 run "пул — позитивы без негативов" \
     "$MT" '            candidates = unique' '            candidates = Array(unique.prefix(Set(positives).count))'
 run "стадия не передаёт выключатель" \
-    "$FT" 'maxTokens: stage.maxTokens, dedupeCandidates: stage.dedupeEvaluationPool))' 'maxTokens: stage.maxTokens, dedupeCandidates: false))'
+    "$FT" 'maxTokens: stage.maxTokens, dedupeCandidates: stage.dedupeEvaluationPool,' \
+          'maxTokens: stage.maxTokens, dedupeCandidates: false,'

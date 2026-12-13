@@ -23,7 +23,8 @@ run "поля перепутаны (WKV из поля проекций)" \
 run "run не выставляет приведение выхода WKV" \
     "$IS" '        bb.castWKVOutputToComputeDType = cfg.castWKVOutput' '        bb.castWKVOutputToComputeDType = false'
 run "флаги бэкбона не возвращаются после обучения" \
-    "$IS" '            bb.castDenseProjectionInput = savedProjectionCast; bb.castWKVOutputToComputeDType = savedWKVCast' '            _ = savedProjectionCast; _ = savedWKVCast'
+    "$IS" 'bb.castDenseProjectionInput = savedProjectionCast; bb.wkvOutputCast = savedWKVCast' \
+          '_ = savedProjectionCast; _ = savedWKVCast'
 run "выход проекции не приводится к типу входа" \
     "$BB" '                return matmul(x.asType(W.dtype), W.transposed()).asType(x.dtype)' '                return matmul(x.asType(W.dtype), W.transposed())'
 run "вход приводится к fp32, а не к типу веса" \

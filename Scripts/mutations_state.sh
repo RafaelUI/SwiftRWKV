@@ -66,8 +66,10 @@ run "параметры состояния названы не по блокам
 run "обучаются все части, а не заказанные" \
     "$IS" 'self.parts = Part.allCases.filter(train.contains)' 'self.parts = Part.allCases'
 run "после обучения trainLayers не возвращён" \
-    "$IS" 'defer { bb.trainLayers = savedLayers; bb.useBlockCheckpoint = savedCheckpoint }' \
-          'defer { bb.useBlockCheckpoint = savedCheckpoint }'
+    "$IS" 'bb.trainLayers = savedLayers; bb.useBlockCheckpoint = savedCheckpoint
+            // явный' \
+          'bb.useBlockCheckpoint = savedCheckpoint
+            // явный'
 run "state-tuning идёт одним графом, а не по блокам" \
     "$IS" 'nextBatch: source, config: cfg.training, gradient: provider)' 'nextBatch: source, config: cfg.training, gradient: nil)'
 run "стартовое состояние обучения потеряно" \
@@ -115,7 +117,10 @@ run "версия формата не проверяется" \
 run "отсутствие тензора не замечается" \
     "$IS" 'where arrays[t] == nil { throw Failure.missingTensor(t) }' 'where arrays[t] == nil && t.isEmpty { throw Failure.missingTensor(t) }'
 run "в файл пишется пустой отпечаток" \
-    "$IS" '"base_fingerprint": info.baseFingerprint, "note": note,' '"base_fingerprint": "", "note": note,'
+    "$IS" '"base_fingerprint": info.baseFingerprint, "note": note,
+                  "n_layer"' \
+          '"base_fingerprint": "", "note": note,
+                  "n_layer"'
 run "в файл не пишется, что обучалось" \
     "$IS" '"trained": info.trained.joined(separator: ","),' '"trained": "",'
 run "сдвиг cmix пишется из tmix" \

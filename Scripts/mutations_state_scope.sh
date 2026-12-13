@@ -29,7 +29,8 @@ run() {
 
 echo "── выключение подключённого состояния ──"
 run "блок не смотрит на выключение" \
-    "$RB" 'backbone.initialStateSuspended ? nil : backbone.initialLayers?[layer]' 'backbone.initialLayers?[layer]'
+    "$RB" 'if backbone.initialStateSuspended { return nil }' \
+          '_ = backbone.initialStateSuspended'
 run "обёртка не выключает" \
     "$IS" '        initialStateSuspended = true' '        initialStateSuspended = false'
 run "обёртка не возвращает прежнее" \
@@ -41,7 +42,8 @@ run "роль не действует" \
 run "роли перепутаны" \
     "$EM" 'return role == .document ? try backbone.withoutInitialState(body) : try body()' 'return role == .query ? try backbone.withoutInitialState(body) : try body()'
 run "embed без роли" \
-    "$EM" 'let h = building(role) { backbone.body(idx) }' 'let h = backbone.body(idx)'
+    "$EM" 'let h = building(role, rows: rows) { backbone.body(idx) }' \
+          'let h = backbone.body(idx)'
 run "pooledOnly без роли" \
     "$EM" 'l2Normalize(pool(building(role) { backbone.body(idx) }, poolIndex: poolIndex))' 'l2Normalize(pool(backbone.body(idx), poolIndex: poolIndex))'
 run "выдача не передаёт роль" \
@@ -55,10 +57,12 @@ echo "── оценка ──"
 # точность, а ранги к сдвигу векторов кандидатов глухи. Тест теперь сверяет
 # саму матрицу похожести (`EmbeddingMetrics.similarityObserver`).
 run "embedAll без роли" \
-    "$MT" 'let top = model.building(role) { SequentialBody.forward(model.backbone, ids: idx, plan: frozen).top }' 'let top = SequentialBody.forward(model.backbone, ids: idx, plan: frozen).top'
+    "$MT" 'let top = model.building(role, rows: picked) {' \
+          'let top = model.building(nil, rows: picked) {'
 run "кандидаты retrieval — запросы" \
-    "$MT" 'texts: positives + negatives,
-                         terminator: terminator, maxTokens: maxTokens, role: .document)' 'texts: positives + negatives,
+    "$MT" 'texts: candidates,
+                         terminator: terminator, maxTokens: maxTokens, role: .document)' \
+          'texts: candidates,
                          terminator: terminator, maxTokens: maxTokens, role: .query)'
 run "sts: положительные — документы" \
     "$MT" 'texts: rows.map { String($0.positive.prefix(maxChars)) },
@@ -77,9 +81,11 @@ run "классификация eager: кандидаты — запросы" \
 run "классификация по блокам: кандидаты — запросы" \
     "$OB" 'roles: [.query, .document],' 'roles: [.query, .query],'
 run "прямой проход куска без роли пачки" \
-    "$OB" 'model.building(role(c)) { SequentialBody.forward(' 'model.building(.query) { SequentialBody.forward('
+    "$OB" 'model.building(role(c), rows: parts[c].states) {' \
+          'model.building(.query, rows: parts[c].states) {'
 run "пересчёт блоков куска без роли пачки" \
-    "$OB" '            model.building(role(k)) {' '            model.building(.query) {'
+    "$OB" 'model.building(role(k), rows: parts[k].states) {' \
+          'model.building(.query, rows: parts[k].states) {'
 run "роль по номеру куска, а не пачки" \
     "$OB" 'func role(_ part: Int) -> TextRole? { roles?[parts[part].group] }' 'func role(_ part: Int) -> TextRole? { roles?[Swift.min(part, roles!.count - 1)] }'
 run "GradCache: положительные с ролью якоря" \

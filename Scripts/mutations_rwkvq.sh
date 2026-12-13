@@ -49,8 +49,16 @@ run "тип выхода не входит в ключ кэша ядер" \
 
 # Тип не передаётся в MLX: форма и разметка расходятся.
 run "MLX-выход всегда fp32" \
-    "$DQ" 'outputDTypes: [dtype])[0]' \
-          'outputDTypes: [.float32])[0]'
+    "$DQ" 'return kern([qblk, qsqm, ddm],
+                grid: (groups * threadgroup, 1, 1),
+                threadGroup: (threadgroup, 1, 1),
+                outputShapes: [[OUT, IN]],
+                outputDTypes: [dtype])[0]' \
+          'return kern([qblk, qsqm, ddm],
+                grid: (groups * threadgroup, 1, 1),
+                threadGroup: (threadgroup, 1, 1),
+                outputShapes: [[OUT, IN]],
+                outputDTypes: [.float32])[0]'
 
 # Комбайн уезжает в половинную точность — то, от чего предостерегает шапка
 # файла и ради чего эталоны сняты бит-в-бит.

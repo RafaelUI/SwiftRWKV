@@ -35,8 +35,7 @@ run "xbsum не по блокам 32" \
     "$SB" 'x32.reshaped([1, IN / 32, 32]).sum(axis: 2)' 'x32.reshaped([1, IN / 32, 32]).max(axis: 2)'
 run "порядок регистров: старшие нибблы на месте младших" \
     "$SB" '+ dot(xb0, float4(h0.x, h0.y, h0.z, h0.w))' '+ dot(xb0, float4(l0.x, l0.y, l0.z, l0.w))'
-run "таблица раскладок потоков не та" \
-    "$SB" 'if OUT >= 8192 { return xbits == 0 ? (2, 2) : (4, 4) }' 'if OUT >= 8192 { return (4, 4) }'
+# Снята (13.12): «таблица раскладок потоков не та» — с 12.12 (NSG, RS) = (2, 2) на всех формах, кроме головы, и выход от раскладки ПОБИТНО не зависит: мутант равносилен; независимость — mutations_gemv_config.sh
 run "ядро берёт больше одной строки входа" \
     "$SB" '&& superBlock == 8 && rows == 1' '&& superBlock == 8 && rows >= 1'
 
@@ -66,9 +65,11 @@ run "ядра шага включаются при приведении выхо
           '            && wkvTailApplies(headSize: S)'
 run "умолчание загрузки — родной контейнер" \
     "$LD" 'useNativeKernel: Bool = false,
-                            denseEmbedding: Bool = false) throws -> X070Backbone {' \
+                            denseEmbedding: Bool = false,
+                            sparseValue: Bool = true) throws -> X070Backbone {' \
           'useNativeKernel: Bool = true,
-                            denseEmbedding: Bool = false) throws -> X070Backbone {'
+                            denseEmbedding: Bool = false,
+                            sparseValue: Bool = true) throws -> X070Backbone {'
 
 run "ветки шага считаются с повышением матрицы до fp32" \
     "$GN" 'guard narrow, y.dtype != m.dtype else { return matmul(y, m.transposed()) }' \

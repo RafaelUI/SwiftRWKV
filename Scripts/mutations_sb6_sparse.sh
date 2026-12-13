@@ -96,7 +96,9 @@ run "бэкбон: флаг не проверяется" \
 run "бэкбон: короткий проход — все строки одним запуском" \
     "$BB" 'let y = rows(1, { rwkvqSb6SparseGEMV($0, layout: lay) })' 'let y = Optional(rwkvqSb6SparseGEMV(x2d[0 ..< 1], layout: lay))'
 run "бэкбон: счётчик не ведётся" \
-    "$BB" $'                sparseValueCalls += 1\n' ''
+    "$BB" 'let y = rows(1, { rwkvqSb6SparseGEMV($0, layout: lay) }) {
+                sparseValueCalls += 1' \
+          'let y = rows(1, { rwkvqSb6SparseGEMV($0, layout: lay) }) {'
 run "бэкбон: флаг не пересобирает шаг" \
     "$BB" 'public var sparseValueDecode = true { didSet { stepVersion &+= 1 } }' 'public var sparseValueDecode = true'
 run "бэкбон: умолчание флага выкл." \

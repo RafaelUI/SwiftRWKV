@@ -26,24 +26,27 @@ echo "── wkv7Step ──"
 # Оси состояния: h[dv,dk] против h[dk,dv]. Формы совпадают (D×D), поэтому
 # ошибка молчит. Ловиться должна цепочкой шагов против сплошного прохода.
 run "sa считается по оси value, а не key" \
-    "$STEP" 'let sa = (h * aK).sum(axis: -1)' 'let sa = (h * aK).sum(axis: -2)'
+    "$STEP" 'let sa = (hIn * aK).sum(axis: -1)' \
+          'let sa = (hIn * aK).sum(axis: -2)'
 
 run "outer-произведение v·k перевёрнуто" \
-    "$STEP" 'h = h * wK + vV * kK' 'h = h * wK + vV.transposed(0, 1, 3, 2) * kK'
+    "$STEP" 'let h = hIn * wK + vV * kK + sa' \
+          'let h = hIn * wK + vV.transposed(0, 1, 3, 2) * kK + sa'
 
 run "чтение out по оси value вместо key" \
-    "$STEP" 'var out = (h * rK).sum(axis: -1)' 'var out = (h * rK).sum(axis: -2)'
+    "$STEP" 'return ((h * rK).sum(axis: -1), h)' \
+          'return ((h * rK).sum(axis: -2), h)'
 
 run "затухание применено к старому h после обновления" \
-    "$STEP" 'h = h * wK + vV * kK + sa.expandedDimensions(axis: 3) * bK' \
-            'h = h + vV * kK + sa.expandedDimensions(axis: 3) * bK'
+    "$STEP" 'let h = hIn * wK + vV * kK + sa' \
+          'let h = hIn + vV * kK + sa'
 
 run "низкоранговый член sa·b потерян" \
     "$STEP" '+ sa.expandedDimensions(axis: 3) * bK' '+ 0.0 * sa.expandedDimensions(axis: 3) * bK'
 
 run "out снят с состояния ДО обновления" \
-    "$STEP" 'var out = (h * rK).sum(axis: -1)' \
-            'var out = ((h - vV * kK) * rK).sum(axis: -1)'
+    "$STEP" 'return ((h * rK).sum(axis: -1), h)' \
+          'return ((hIn * rK).sum(axis: -1), h)'
 
 echo
 echo "── RWKVBlock: арифметика ──"
@@ -53,8 +56,8 @@ run "token-shift сдвигает не туда" \
              'let shifted = concatenated([x[0..., 1 ..< T], head], axis: 1)'
 
 run "знак a в ядре WKV" \
-    "$BLOCK" 'let (o, h) = wkv7Step(r, ww, kWkv, v, -kk, bWkv, hIn)' \
-             'let (o, h) = wkv7Step(r, ww, kWkv, v, kk, bWkv, hIn)'
+    "$BLOCK" 'let (o, h) = wkv7Steps(r, ww, kWkv, v, -kk, bWkv, hIn)' \
+          'let (o, h) = wkv7Steps(r, ww, kWkv, v, kk, bWkv, hIn)'
 
 # НЕ ЛОВИТСЯ, и это ответ, а не пробел в наборе.
 #
@@ -84,7 +87,8 @@ run "iclr a через tanh вместо sigmoid" \
              'let a = tanh(linear(linear(xa, g("a_lora_A.weight")),'
 
 run "маска паддинга не нейтрализует w" \
-    "$BLOCK" 'ww = ww * m + (1.0 - m)' 'ww = ww * m'
+    "$BLOCK" ': ww * m + (1.0 - m)' \
+          ': ww * m'
 
 run "cmix без возведения в квадрат" \
     "$BLOCK" 'return ctx.project(h * h, "cmix.value.weight")' \

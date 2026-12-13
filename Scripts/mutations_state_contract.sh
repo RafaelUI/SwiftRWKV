@@ -37,8 +37,8 @@ run "модель не видит подключённое состояние" \
 
 echo "── индекс выдачи ──"
 run "состояние не входит в ключи префикса" \
-    "$RI" '"max_doc_tokens",
-                                    StateFile.contractKey]' '"max_doc_tokens"]'
+    "$RI" 'StateFile.contractKey, StateFile.baseContractKey]' \
+          'StateFile.baseContractKey]'
 run "контракт префикса без отпечатка модели" \
     "$RI" 'c[StateFile.contractKey] = model.base.initialStateFingerprint' '_ = c'
 run "индекс без ключа не читается как none" \

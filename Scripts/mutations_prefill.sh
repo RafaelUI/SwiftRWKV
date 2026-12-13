@@ -104,7 +104,8 @@ run "порог ставится и при родном контейнере" \
            let kind' 'if baseDType != nil,
            let kind'
 run "sb6 получает порог sym" \
-    "$LD" 'nEmbd: bb.cfg.nEmbd, sym: kind == .sym)' 'nEmbd: bb.cfg.nEmbd, sym: true)'
+    "$LD" 'nEmbd: bb.cfg.nEmbd, sym: kind == .sym, sparseValue:' \
+          'nEmbd: bb.cfg.nEmbd, sym: true, sparseValue:'
 
 echo
 echo "Итог: смотри строки НЕ ПОЙМАНА выше."
