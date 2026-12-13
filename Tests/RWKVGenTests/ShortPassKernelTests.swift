@@ -29,6 +29,11 @@ final class ShortPassKernelTests: XCTestCase {
         XCTAssertEqual(X070Backbone.defaultShortPassRows(nEmbd: 2048, sym: true), 16)
         XCTAssertEqual(X070Backbone.defaultShortPassRows(nEmbd: 2048, sym: false), 8)
         XCTAssertEqual(X070Backbone.defaultShortPassRows(nEmbd: 768, sym: false), 4)
+        // sb6 с разреженным value (13.12): min(12, D / 160), не меньше четырёх
+        XCTAssertEqual(X070Backbone.defaultShortPassRows(nEmbd: 768, sym: false, sparseValue: true), 4)
+        XCTAssertEqual(X070Backbone.defaultShortPassRows(nEmbd: 1024, sym: false, sparseValue: true), 6)
+        XCTAssertEqual(X070Backbone.defaultShortPassRows(nEmbd: 2048, sym: false, sparseValue: true), 12)
+        XCTAssertEqual(X070Backbone.defaultShortPassRows(nEmbd: 4096, sym: false, sparseValue: true), 12)
         // Пути фикстур -- ДО сравнений: XCTSkip, брошенный внутри автозамыкания
         // XCTAssertEqual(try …), XCTest записывает провалом сравнения, а не пропуском
         // (без фикстур тест был красным, а не пропущенным; 11.11).
@@ -36,6 +41,7 @@ final class ShortPassKernelTests: XCTestCase {
         let compression = try RwkvqFileTests.sourcePath("compression")
         XCTAssertEqual(try X070Backbone.load(fromRwkvq: reduction).shortPassKernelRows, 6)
         XCTAssertEqual(try X070Backbone.load(fromRwkvq: compression).shortPassKernelRows, 4)
+        XCTAssertEqual(try X070Backbone.load(fromRwkvq: compression, sparseValue: false).shortPassKernelRows, 4)
         // родной контейнер и прежний путь базы: ядра кодов не читают
         XCTAssertEqual(try X070Backbone.load(fromRwkvq: compression,
                                              useNativeKernel: true).shortPassKernelRows, 0)

@@ -423,8 +423,15 @@ public final class X070Backbone {
     /// Порог короткого прохода по умолчанию — с запасом ниже замеренной
     /// точки равенства: sym берёт четыре строки за запуск и держится до
     /// D / 128 строк, sb6 — по одной, до D / 256; не меньше четырёх.
-    static func defaultShortPassRows(nEmbd: Int, sym: Bool) -> Int {
-        max(4, nEmbd / (sym ? 128 : 256))
+    ///
+    /// sb6 с разреженным value (по каналам, 13.12) — до min(12, D / 160): value
+    /// по строке разреженным ядром дешевле, и точка равенства «ядра против
+    /// матмула» сдвинулась (`decode-bench --short-bench`, release): 0.1B T ≈ 5–6,
+    /// 1.5B ≈ 13, 2.9B ≈ 13, 7B ≈ 14.5 (прежний D / 256 давал 7B порог 16 — за
+    /// точкой равенства, а 1.5B/2.9B — 8 / 10, с недобором).
+    static func defaultShortPassRows(nEmbd: Int, sym: Bool, sparseValue: Bool = false) -> Int {
+        if !sym && sparseValue { return max(4, min(12, nEmbd / 160)) }
+        return max(4, nEmbd / (sym ? 128 : 256))
     }
 
     /// Что на замороженном параллельном проходе считается слитно (см.

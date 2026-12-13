@@ -244,7 +244,8 @@ extension X070Backbone {
         // короткий параллельный проход — ядрами GEMV; порог по раскладке базы
         if baseDType != nil, !useNativeKernel,
            let kind = sidecar.tensors["blocks.0.att.key.weight"]?.kind, kind == .sym || kind == .sb6 {
-            bb.shortPassKernelRows = X070Backbone.defaultShortPassRows(nEmbd: bb.cfg.nEmbd, sym: kind == .sym)
+            bb.shortPassKernelRows = X070Backbone.defaultShortPassRows(
+                nEmbd: bb.cfg.nEmbd, sym: kind == .sym, sparseValue: bb.channelStats.tensors > 0)
         }
 
         // sb6, не переложившийся в родной контейнер, держит K3-буферы рядом
