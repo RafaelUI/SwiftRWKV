@@ -252,6 +252,11 @@ public final class RwkvqSidecar {
             return v.asType(dtype)
 
         case .sb6:
+            // переложен по каналам при загрузке (см. RwkvqSb6Sparse.swift):
+            // деквант оттуда побитно тот же
+            if let L = storedSb6ChannelLayout(key) {
+                return rwkvqDequantChannels(L, superBlock: info.superBlock, dtype: dtype)
+            }
             guard let qblk = arrays["\(key)::qblk"] else {
                 throw RwkvqError.missingBuffer(tensor: key, buffer: "qblk")
             }

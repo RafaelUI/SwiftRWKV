@@ -44,21 +44,36 @@ extension X070Backbone {
     /// - denseEmbedding: держать таблицу эмбеддинга плотной, даже когда её
     ///   можно оставить сжатой (см. `rwkvqEmbTable`). Нужно тем, кто обучает
     ///   саму таблицу: сжатой таблицы среди весов (`weightKeys`) нет.
+    /// - sparseValue: держать sb6 cmix value «по каналам» вместо K3 ради
+    ///   разреженного декода (`sparseValueDecode`, RwkvqSb6Sparse.swift).
+    ///   Действует в норме (`baseDType != nil`) без родного контейнера; байты
+    ///   те же, префилл и обучение — побитно прежние. Замер 13.12 (декод
+    ///   целиком): 1.5B −15 %, 2.9B −18 %, 7B −12…−20 %.
     public static func load(fromRwkvq path: String,
                             paramDType: DType = .float16,
                             baseDType: DType? = .float16,
                             useNativeKernel: Bool = false,
-                            denseEmbedding: Bool = false) throws -> X070Backbone {
+                            denseEmbedding: Bool = false,
+                            sparseValue: Bool = true) throws -> X070Backbone {
         let p = (path as NSString).expandingTildeInPath
         var isDir: ObjCBool = false
         let isFile = FileManager.default.fileExists(atPath: p, isDirectory: &isDir) && !isDir.boolValue
         if !isFile, FileManager.default.fileExists(atPath: p + ".safetensors") {
             // прежний сайдкар: пара файлов, читается целиком
             return try load(fromSidecar: try RwkvqSidecar(path: p), computeDType: paramDType,
-                            baseDType: baseDType, useNativeKernel: useNativeKernel)
+                            baseDType: baseDType, useNativeKernel: useNativeKernel, sparseValue: sparseValue)
         }
         return try loadStreaming(p, computeDType: paramDType, baseDType: baseDType,
-                                 useNativeKernel: useNativeKernel, denseEmbedding: denseEmbedding)
+                                 useNativeKernel: useNativeKernel, denseEmbedding: denseEmbedding,
+                                 sparseValue: sparseValue)
+    }
+
+    /// Какие тензоры базы (world) держать «по каналам»: cmix value при
+    /// `sparseValue` в норме без родного контейнера; nil — никакие.
+    static func sb6ChannelKeys(sparseValue: Bool, baseDType: DType?,
+                               useNativeKernel: Bool) -> ((String) -> Bool)? {
+        guard sparseValue, baseDType != nil, !useNativeKernel else { return nil }
+        return { $0.hasPrefix("blocks.") && $0.hasSuffix(".ffn.value.weight") }
     }
 
     /// Имена целей квантованной базы в файле (world): проекции tmix, cmix и
@@ -119,7 +134,8 @@ extension X070Backbone {
     ///      раскладку, от крупных к мелким, r/k/v — сразу в сведённый буфер.
     /// emb в sym при восьми битах не разворачивается вовсе (`rwkvqEmbTable`).
     static func loadStreaming(_ p: String, computeDType: DType, baseDType: DType?,
-                              useNativeKernel: Bool, denseEmbedding: Bool) throws -> X070Backbone {
+                              useNativeKernel: Bool, denseEmbedding: Bool,
+                              sparseValue: Bool = true) throws -> X070Backbone {
         let manifest = try RwkvqSidecar(rwkvq: p, only: { _ in false })
         let wantedWorld = rwkvqTargetWorldKeys(nLayer: manifest.nLayer)
         try checkRwkvqTargets(manifest.tensors, wantedWorld)
@@ -155,16 +171,22 @@ extension X070Backbone {
                     ["receptance", "key", "value"].map { "blocks.\(i).att.\($0).weight" }
             }
         }
-        let base = try RwkvqSidecar(rwkvq: p, only: { wanted.contains($0) }, fusingSym: groups)
+        let base = try RwkvqSidecar(rwkvq: p, only: { wanted.contains($0) }, fusingSym: groups,
+                                    sb6Channels: sb6ChannelKeys(sparseValue: sparseValue, baseDType: baseDType,
+                                                                useNativeKernel: useNativeKernel))
         try bb.finishRwkvqLoad(base, baseDType: baseDType, useNativeKernel: useNativeKernel)
         return bb
     }
 
     /// Собрать бэкбон из уже открытой квантованной базы.
+    ///
+    /// `sparseValue` — как у `load(fromRwkvq:)`; перекладка здесь — в новую
+    /// базу рядом с переданной (её K3 живут, пока жив `sidecar` у вызывающего).
     public static func load(fromSidecar sidecar: RwkvqSidecar,
                             computeDType: DType = .float16,
                             baseDType: DType? = .float16,
-                            useNativeKernel: Bool = false) throws -> X070Backbone {
+                            useNativeKernel: Bool = false,
+                            sparseValue: Bool = true) throws -> X070Backbone {
         // Полный экспорт несёт плотные параметры (нормы, миксы token-shift —
         // раскладка dense); неполный — одни сжатые проекции. Без этой проверки
         // неполный отказывал на первом же недостающем тензоре с
@@ -187,7 +209,12 @@ extension X070Backbone {
                              headSize: sidecar.headSize, vocab: sidecar.vocabSize)
         let bb = X070Backbone(weights: weights, cfg: cfg, computeDType: computeDType)
 
-        try bb.finishRwkvqLoad(sidecar, baseDType: baseDType, useNativeKernel: useNativeKernel)
+        var base = sidecar
+        if let pick = sb6ChannelKeys(sparseValue: sparseValue, baseDType: baseDType,
+                                     useNativeKernel: useNativeKernel) {
+            base = sidecar.relayingSb6Channels(Set(sidecar.tensors.keys.filter(pick)))
+        }
+        try bb.finishRwkvqLoad(base, baseDType: baseDType, useNativeKernel: useNativeKernel)
         return bb
     }
 

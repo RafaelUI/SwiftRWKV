@@ -89,7 +89,7 @@ final class RwkvqDownstreamTests: XCTestCase {
     }
     func spread(_ a: [Float]) -> Float { (a.max() ?? 0) - (a.min() ?? 0) }
 
-    static func kernelCalls(_ bb: X070Backbone) -> Int { bb.rwkvqSymGEMVCalls + bb.rwkvqSb6GEMVCalls }
+    static func kernelCalls(_ bb: X070Backbone) -> Int { ShortPassKernelTests.kernelCalls(bb) }
 
     // ── Реранкер ─────────────────────────────────────────────────────
 

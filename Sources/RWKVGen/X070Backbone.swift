@@ -496,31 +496,29 @@ public final class X070Backbone {
     /// Сколько проекций прошло ядром GEMV sb6 (счётчик для тестов).
     public internal(set) var rwkvqSb6GEMVCalls = 0
 
-    /// ПРОТОТИП 13.12 (выкл. по умолчанию): cmix value на рекуррентном шаге —
-    /// разреженным ядром по раскладке sb6 «по каналам» (RwkvqSb6Sparse.swift).
-    /// Раскладки — КОПИЯ value рядом с K3-интерливом (префилл и короткий проход
-    /// идут прежним путём); строятся `buildSparseValueLayouts()`.
-    public var sparseValueDecode = false { didSet { stepVersion &+= 1 } }
-    var sparseValueLayouts: [String: RwkvqSb6ChannelLayout] = [:] { didSet { stepVersion &+= 1 } }
+    /// Разреженный cmix value (13.12, RwkvqSb6Sparse.swift): вход value —
+    /// relu(key)², на декоде на 85–88 % нулевой; ядро по раскладке sb6 «по
+    /// каналам» пропускает нулевые блоки и читает коды только ненулевых
+    /// каналов. Раскладка хранится ВМЕСТО K3 (перекладка при загрузке
+    /// `.rwkvq`, `sparseValue: true` — умолчание; байты те же); префилл,
+    /// обучение и длинный проход деквантуют из неё побитно как из K3.
+    ///
+    /// Флаг действует на рекуррентном шаге и коротком проходе (по строке на
+    /// запуск) у тензоров, лежащих по каналам; выключен — value считается
+    /// деквантом и матмулом (для сравнения: K3 и ядра GEMV у такого тензора
+    /// нет). Числа другие в допуске порядка суммирования (KL к плотному GEMV
+    /// 2–4e-7 на 1.5B/2.9B, пол шума 3–4e-6).
+    public var sparseValueDecode = true { didSet { stepVersion &+= 1 } }
     /// Сколько проекций прошло разреженным ядром (счётчик для проверок).
     public internal(set) var sparseValueCalls = 0
-
-    /// Построить раскладки по каналам для cmix value всех слоёв; возвращает
-    /// число слоёв и байты копии. Слои, которые ядро не берёт, пропускаются.
-    @discardableResult
-    public func buildSparseValueLayouts() -> (layers: Int, bytes: Int) {
-        var out: [String: RwkvqSb6ChannelLayout] = [:]
-        var bytes = 0
-        if let sc = rwkvqSidecar {
-            for i in 0 ..< cfg.nLayer {
-                let k = "blocks.\(i).cmix.value.weight"
-                if let world = rwkvqKeys[k], let lay = sc.sb6ChannelLayout(world) {
-                    out[k] = lay; bytes += lay.nbytes
-                }
-            }
+    /// Сколько весов базы лежит «по каналам» и их байты (для замеров и проверок).
+    public var sb6ChannelStats: (tensors: Int, bytes: Int) {
+        guard let sc = rwkvqSidecar else { return (0, 0) }
+        var n = 0, bytes = 0
+        for world in rwkvqKeys.values {
+            if let L = sc.storedSb6ChannelLayout(world) { n += 1; bytes += L.nbytes }
         }
-        sparseValueLayouts = out
-        return (out.count, bytes)
+        return (n, bytes)
     }
 
     /// Декод r/k/v слоя ОДНИМ запуском ядра (фьюз, порт SymQuantLinearFused):
@@ -780,11 +778,6 @@ public final class X070Backbone {
         if decode || shortKernel, let world = rwkvqKeys[wKey], let sc = rwkvqSidecar {
             let lead = Array(x.shape.dropLast())
             let x2d = x.reshaped([-1, x.shape[x.ndim - 1]])
-            if decode, sparseValueDecode, x2d.shape[0] == 1, let lay = sparseValueLayouts[wKey] {
-                sparseValueCalls += 1
-                let y = rwkvqSb6SparseGEMV(x2d, layout: lay)
-                return y.reshaped(lead + [y.shape[1]]).asType(x.dtype)
-            }
             // Ядро берёт несколько строк входа за запуск (sym — до четырёх,
             // sb6 — одну); больше — несколькими запусками. На рекуррентном
             // шаге строка одна, на коротком параллельном проходе их B·T.
@@ -797,6 +790,11 @@ public final class X070Backbone {
                     parts.append(y)
                 }
                 return concatenated(parts, axis: 0)
+            }
+            if sparseValueDecode, let lay = sc.storedSb6ChannelLayout(world),
+               let y = rows(1, { rwkvqSb6SparseGEMV($0, layout: lay) }) {
+                sparseValueCalls += 1
+                return y.reshaped(lead + [y.shape[1]]).asType(x.dtype)
             }
             if rwkvqSymDecodeKernel, let y = rows(rwkvqSymGEMVMaxRows, { sc.symGEMV(world, $0) }) {
                 rwkvqSymGEMVCalls += 1

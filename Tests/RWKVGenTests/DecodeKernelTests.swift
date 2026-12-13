@@ -125,7 +125,8 @@ final class DecodeKernelTests: XCTestCase {
     func testSb6StepGoesThroughGEMVWhenBaseKeepsK3() throws {
         let f = try RwkvqModelTests.fixture("compression")
         let ids = f.ref["input_ids"]!
-        let k3 = try X070Backbone.load(fromRwkvq: f.path, useNativeKernel: false)
+        // value тоже в K3: разреженный value (по каналам) — RwkvqSb6SparseTests
+        let k3 = try X070Backbone.load(fromRwkvq: f.path, useNativeKernel: false, sparseValue: false)
         k3.useCompiledStep = false
         // короткий проход ядрами выключен: здесь — шаг против параллельного
         // прохода без него (сам короткий проход — ShortPassKernelTests)

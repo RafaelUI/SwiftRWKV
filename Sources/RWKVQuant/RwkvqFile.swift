@@ -247,12 +247,18 @@ extension RwkvqSidecar {
     ///   держало бы обе копии всех групп разом — на 1.5B REDUCTION это
     ///   +0.3 ГБ пика загрузки.
     ///
+    /// - sb6Channels: sb6-тензоры (ключи world), которые лежат «по каналам»
+    ///   ВМЕСТО K3 (разреженный декод cmix value, RwkvqSb6Sparse.swift), — если
+    ///   разреженное ядро берёт форму. Перекладка — при чтении, тензор за
+    ///   тензором: K3 тензора отпускается до чтения следующего, база не растёт.
+    ///
     /// Порядок чтения — от крупных тензоров к мелким. Тензор, которому при
     /// чтении нужна перекладка (K3 у sb6, интерлив sym при шести битах),
     /// на её время занимает вдвое больше своего размера; при таком порядке
     /// самый большой транзиент приходится на начало, когда база ещё пуста.
     public convenience init(rwkvq path: String, only want: ((String) -> Bool)?,
-                            fusingSym groups: [String: [String]] = [:]) throws {
+                            fusingSym groups: [String: [String]] = [:],
+                            sb6Channels: ((String) -> Bool)? = nil) throws {
         let p = (path as NSString).expandingTildeInPath
         let box = try RwkvqContainer(path: p)
         guard let text = box.metadata["rwkvq"], let raw = text.data(using: .utf8),
@@ -396,9 +402,18 @@ extension RwkvqSidecar {
                     eval(k3.qblk, k3.qsqm, k3.ddm)
                     precondition(k3.xbits == xbits)
                     releaseTransients(k3.qblk.size)
-                    arrays["\(key)::qblk"] = k3.qblk
-                    arrays["\(key)::qsqm"] = k3.qsqm
-                    arrays["\(key)::ddm"] = k3.ddm
+                    if sb6Channels?(key) == true,
+                       rwkvqSb6SparseApplies(outFeatures: shape[0], inFeatures: shape[1],
+                                             xbits: xbits, superBlock: sb) {
+                        let L = rwkvqSb6ChannelLayout(qblk: k3.qblk, qsqm: k3.qsqm, ddm: k3.ddm,
+                                                      outFeatures: shape[0], inFeatures: shape[1], xbits: xbits)
+                        releaseTransients(L.codes.nbytes)
+                        for (n, v) in L.buffers { arrays["\(key)::\(n)"] = v }
+                    } else {
+                        arrays["\(key)::qblk"] = k3.qblk
+                        arrays["\(key)::qsqm"] = k3.qsqm
+                        arrays["\(key)::ddm"] = k3.ddm
+                    }
                 }
 
             case .sym:

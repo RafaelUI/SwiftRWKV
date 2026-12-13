@@ -14,7 +14,11 @@ final class ShortPassKernelTests: XCTestCase {
 
     static let ids = (0 ..< 64).map { ($0 * 7919 + 13) % 60000 + 100 }
 
-    static func kernelCalls(_ bb: X070Backbone) -> Int { bb.rwkvqSymGEMVCalls + bb.rwkvqSb6GEMVCalls }
+    /// Проекции по сжатым кодам: GEMV sym, GEMV sb6 и разреженный cmix value
+    /// (sb6 «по каналам», по строке на запуск — 13.12).
+    static func kernelCalls(_ bb: X070Backbone) -> Int {
+        bb.rwkvqSymGEMVCalls + bb.rwkvqSb6GEMVCalls + bb.sparseValueCalls
+    }
 
     static func arr(_ rows: Int, _ T: Int) -> MLXArray {
         MLXArray((0 ..< rows * T).map { Int32(ids[$0 % ids.count]) }, [rows, T])
