@@ -51,7 +51,7 @@ run "открытая база: K3 остаётся рядом" \
 run "база: деквант не смотрит раскладку" \
     "Sources/RWKVQuant/RwkvqSidecar.swift" 'if let L = storedSb6ChannelLayout(key) {' 'if false, let L = storedSb6ChannelLayout(key) {'
 run "чтение: перекладки нет" \
-    "Sources/RWKVQuant/RwkvqFile.swift" 'if sb6Channels?(key) == true,' 'if sb6Channels?(key) == false,'
+    "Sources/RWKVQuant/RwkvqFile.swift" 'if channels?(key) == true,' 'if channels?(key) == false,'
 run "чтение: K3 остаётся рядом с раскладкой" \
     "Sources/RWKVQuant/RwkvqFile.swift" '                    } else {
                         arrays["\(key)::qblk"] = k3.qblk' '                    }

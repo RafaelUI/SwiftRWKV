@@ -44,11 +44,12 @@ extension X070Backbone {
     /// - denseEmbedding: держать таблицу эмбеддинга плотной, даже когда её
     ///   можно оставить сжатой (см. `rwkvqEmbTable`). Нужно тем, кто обучает
     ///   саму таблицу: сжатой таблицы среди весов (`weightKeys`) нет.
-    /// - sparseValue: держать sb6 cmix value «по каналам» вместо K3 ради
-    ///   разреженного декода (`sparseValueDecode`, RwkvqSb6Sparse.swift).
-    ///   Действует в норме (`baseDType != nil`) без родного контейнера; байты
-    ///   те же, префилл и обучение — побитно прежние. Замер 13.12 (декод
-    ///   целиком): 1.5B −15 %, 2.9B −18 %, 7B −12…−20 %.
+    /// - sparseValue: держать cmix value «по каналам» вместо интерлива ради
+    ///   разреженного декода (`sparseValueDecode`; sb6 — RwkvqSb6Sparse.swift,
+    ///   sym-6 — RwkvqSymSparse.swift). Действует в норме (`baseDType != nil`)
+    ///   без родного контейнера; байты те же, префилл и обучение — побитно
+    ///   прежние. Замер 13.12 (декод целиком): COMPRESSION 1.5B −16 %, 2.9B
+    ///   −18…−20 %, 7B −12…−13 %; REDUCTION 0.4B −8…−9 %, 0.1B −3…−4 %.
     public static func load(fromRwkvq path: String,
                             paramDType: DType = .float16,
                             baseDType: DType? = .float16,
@@ -70,7 +71,7 @@ extension X070Backbone {
 
     /// Какие тензоры базы (world) держать «по каналам»: cmix value при
     /// `sparseValue` в норме без родного контейнера; nil — никакие.
-    static func sb6ChannelKeys(sparseValue: Bool, baseDType: DType?,
+    static func channelKeys(sparseValue: Bool, baseDType: DType?,
                                useNativeKernel: Bool) -> ((String) -> Bool)? {
         guard sparseValue, baseDType != nil, !useNativeKernel else { return nil }
         return { $0.hasPrefix("blocks.") && $0.hasSuffix(".ffn.value.weight") }
@@ -172,7 +173,7 @@ extension X070Backbone {
             }
         }
         let base = try RwkvqSidecar(rwkvq: p, only: { wanted.contains($0) }, fusingSym: groups,
-                                    sb6Channels: sb6ChannelKeys(sparseValue: sparseValue, baseDType: baseDType,
+                                    channels: channelKeys(sparseValue: sparseValue, baseDType: baseDType,
                                                                 useNativeKernel: useNativeKernel))
         try bb.finishRwkvqLoad(base, baseDType: baseDType, useNativeKernel: useNativeKernel)
         return bb
@@ -210,9 +211,9 @@ extension X070Backbone {
         let bb = X070Backbone(weights: weights, cfg: cfg, computeDType: computeDType)
 
         var base = sidecar
-        if let pick = sb6ChannelKeys(sparseValue: sparseValue, baseDType: baseDType,
+        if let pick = channelKeys(sparseValue: sparseValue, baseDType: baseDType,
                                      useNativeKernel: useNativeKernel) {
-            base = sidecar.relayingSb6Channels(Set(sidecar.tensors.keys.filter(pick)))
+            base = sidecar.relayingChannels(Set(sidecar.tensors.keys.filter(pick)))
         }
         try bb.finishRwkvqLoad(base, baseDType: baseDType, useNativeKernel: useNativeKernel)
         return bb

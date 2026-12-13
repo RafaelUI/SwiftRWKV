@@ -274,6 +274,10 @@ public final class RwkvqSidecar {
                                      dtype: dtype)
 
         case .sym:
+            // переложен по каналам при загрузке (RwkvqSymSparse.swift): побитно то же
+            if let L = storedSymChannelLayout(key) {
+                return rwkvqDequantSymChannels(L, dtype: dtype)
+            }
             guard let qblk = arrays["\(key)::qblk"] else {
                 throw RwkvqError.missingBuffer(tensor: key, buffer: "qblk")
             }

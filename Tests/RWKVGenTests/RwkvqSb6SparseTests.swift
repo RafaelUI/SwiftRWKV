@@ -166,8 +166,8 @@ final class RwkvqSb6SparseTests: XCTestCase {
     func testReaderRelaysValueInsteadOfK3() throws {
         let k3 = try RwkvqFileTests.base("compression")
         let ch = try RwkvqSidecar(rwkvq: try RwkvqFileTests.sourcePath("compression"), only: nil,
-                                  sb6Channels: Self.isValue)
-        let re = k3.relayingSb6Channels(Set(k3.keys.filter(Self.isValue)))
+                                  channels: Self.isValue)
+        let re = k3.relayingChannels(Set(k3.keys.filter(Self.isValue)))
         let values = k3.keys.filter { Self.isValue($0) && k3.tensors[$0]?.kind == .sb6 }
         XCTAssertEqual(values.count, k3.nLayer, "value каждого слоя — sb6")
         for (s, tag) in [(ch, "при чтении"), (re, "открытой базы")] {
@@ -225,8 +225,8 @@ final class RwkvqSb6SparseTests: XCTestCase {
         for m in [bb, k3] { m.useCompiledStep = false }
         let L = bb.cfg.nLayer
         XCTAssertTrue(bb.sparseValueDecode, "умолчание — вкл.")
-        XCTAssertEqual(bb.sb6ChannelStats.tensors, L, "по каналам — value каждого слоя")
-        XCTAssertEqual(k3.sb6ChannelStats.tensors, 0)
+        XCTAssertEqual(bb.channelStats.tensors, L, "по каналам — value каждого слоя")
+        XCTAssertEqual(k3.channelStats.tensors, 0)
         XCTAssertEqual(bb.rwkvqSidecar!.packedBytes, k3.rwkvqSidecar!.packedBytes, "модель не растёт")
         for i in 0 ..< L {
             let world = bb.rwkvqKeys["blocks.\(i).cmix.value.weight"]!
@@ -275,17 +275,17 @@ final class RwkvqSb6SparseTests: XCTestCase {
     }
 
     /// Где перекладки нет: `sparseValue: false`, родной контейнер, прежний путь
-    /// базы (`baseDType: nil`), sym (REDUCTION). Прежний сайдкар — перекладка есть.
+    /// базы (`baseDType: nil`). Прежний сайдкар — перекладка есть.
     func testWhereNoRelayout() throws {
         let f = try RwkvqModelTests.fixture("compression")
-        XCTAssertEqual(try X070Backbone.load(fromRwkvq: f.path, useNativeKernel: true).sb6ChannelStats.tensors, 0)
-        XCTAssertEqual(try X070Backbone.load(fromRwkvq: f.path, baseDType: nil).sb6ChannelStats.tensors, 0)
+        XCTAssertEqual(try X070Backbone.load(fromRwkvq: f.path, useNativeKernel: true).channelStats.tensors, 0)
+        XCTAssertEqual(try X070Backbone.load(fromRwkvq: f.path, baseDType: nil).channelStats.tensors, 0)
         let r = try RwkvqModelTests.fixture("reduction")
-        XCTAssertEqual(try X070Backbone.load(fromRwkvq: r.path).sb6ChannelStats.tensors, 0, "sym не перекладывается")
+        XCTAssertEqual(try X070Backbone.load(fromRwkvq: r.path, sparseValue: false).channelStats.tensors, 0, "sym без sparseValue")
         let sc = try RwkvqFileTests.base("compression")
         let viaSidecar = try X070Backbone.load(fromSidecar: sc)
-        XCTAssertEqual(viaSidecar.sb6ChannelStats.tensors, viaSidecar.cfg.nLayer, "открытая база")
+        XCTAssertEqual(viaSidecar.channelStats.tensors, viaSidecar.cfg.nLayer, "открытая база")
         XCTAssertNotNil(sc.arrays["blocks.0.ffn.value.weight::qblk"], "переданная база не тронута")
-        XCTAssertEqual(try X070Backbone.load(fromSidecar: sc, sparseValue: false).sb6ChannelStats.tensors, 0)
+        XCTAssertEqual(try X070Backbone.load(fromSidecar: sc, sparseValue: false).channelStats.tensors, 0)
     }
 }

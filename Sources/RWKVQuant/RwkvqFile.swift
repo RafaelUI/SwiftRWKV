@@ -247,9 +247,10 @@ extension RwkvqSidecar {
     ///   держало бы обе копии всех групп разом — на 1.5B REDUCTION это
     ///   +0.3 ГБ пика загрузки.
     ///
-    /// - sb6Channels: sb6-тензоры (ключи world), которые лежат «по каналам»
-    ///   ВМЕСТО K3 (разреженный декод cmix value, RwkvqSb6Sparse.swift), — если
-    ///   разреженное ядро берёт форму. Перекладка — при чтении, тензор за
+    /// - channels: тензоры (ключи world), которые лежат «по каналам» ВМЕСТО
+    ///   интерлива (разреженный декод cmix value: sb6 — RwkvqSb6Sparse.swift,
+    ///   sym-6 — RwkvqSymSparse.swift), — если разреженное ядро берёт форму и
+    ///   тензор не сводится в группу (`fusingSym`). Перекладка — при чтении, тензор за
     ///   тензором: K3 тензора отпускается до чтения следующего, база не растёт.
     ///
     /// Порядок чтения — от крупных тензоров к мелким. Тензор, которому при
@@ -258,7 +259,7 @@ extension RwkvqSidecar {
     /// самый большой транзиент приходится на начало, когда база ещё пуста.
     public convenience init(rwkvq path: String, only want: ((String) -> Bool)?,
                             fusingSym groups: [String: [String]] = [:],
-                            sb6Channels: ((String) -> Bool)? = nil) throws {
+                            channels: ((String) -> Bool)? = nil) throws {
         let p = (path as NSString).expandingTildeInPath
         let box = try RwkvqContainer(path: p)
         guard let text = box.metadata["rwkvq"], let raw = text.data(using: .utf8),
@@ -402,7 +403,7 @@ extension RwkvqSidecar {
                     eval(k3.qblk, k3.qsqm, k3.ddm)
                     precondition(k3.xbits == xbits)
                     releaseTransients(k3.qblk.size)
-                    if sb6Channels?(key) == true,
+                    if channels?(key) == true,
                        rwkvqSb6SparseApplies(outFeatures: shape[0], inFeatures: shape[1],
                                              xbits: xbits, superBlock: sb) {
                         let L = rwkvqSb6ChannelLayout(qblk: k3.qblk, qsqm: k3.qsqm, ddm: k3.ddm,
@@ -462,9 +463,17 @@ extension RwkvqSidecar {
                         eval(qblk)
                         releaseTransients(qblk.size)
                     }
-                    arrays["\(key)::qblk"] = qblk
-                    arrays["\(key)::qs"] = try need("gw_qs", as: .uint8)
-                    arrays["\(key)::d"] = try need("gw_d")
+                    let qs = try need("gw_qs", as: .uint8), d = try need("gw_d")
+                    if !eight, channels?(key) == true, groups.values.allSatisfy({ !$0.contains(key) }),
+                       rwkvqSymSparseApplies(outFeatures: OUT, inFeatures: IN, bits: bits) {
+                        let L = rwkvqSymChannelLayout(qblk: qblk, qs: qs, d: d, outFeatures: OUT, inFeatures: IN)
+                        releaseTransients(L.codes.nbytes)
+                        for (n, v) in L.buffers { arrays["\(key)::\(n)"] = v }
+                    } else {
+                        arrays["\(key)::qblk"] = qblk
+                        arrays["\(key)::qs"] = qs
+                        arrays["\(key)::d"] = d
+                    }
                 }
             }
             infos[key] = RwkvqTensorInfo(kind: kind, shape: shape, bits: bits,

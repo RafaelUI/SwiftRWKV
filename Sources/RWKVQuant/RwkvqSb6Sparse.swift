@@ -420,17 +420,23 @@ extension RwkvqSidecar {
                                      outFeatures: info.outFeatures, inFeatures: info.inFeatures, xbits: info.xbits)
     }
 
-    /// Та же база, где sb6-тензоры из `keys`, которые берёт разреженное ядро,
-    /// лежат по каналам ВМЕСТО K3 (байты те же). Остальные — как были. Буферы
-    /// K3 этой базы живут, пока жив этот объект: загрузчик `.rwkvq` поэтому
-    /// перекладывает при чтении (`init(rwkvq:only:fusingSym:sb6Channels:)`), а
+    /// Та же база, где тензоры из `keys`, которые берёт разреженное ядро (sb6 —
+    /// RwkvqSb6Sparse, sym-6 — RwkvqSymSparse), лежат по каналам ВМЕСТО
+    /// интерлива (байты те же). Остальные — как были. Буферы интерлива этой
+    /// базы живут, пока жив этот объект: загрузчик `.rwkvq` поэтому
+    /// перекладывает при чтении (`init(rwkvq:only:fusingSym:channels:)`), а
     /// этот путь — для уже открытой базы (прежний сайдкар).
-    public func relayingSb6Channels(_ keys: Set<String>) -> RwkvqSidecar {
+    public func relayingChannels(_ keys: Set<String>) -> RwkvqSidecar {
         var a = arrays
         for key in keys.sorted() {
-            guard storedSb6ChannelLayout(key) == nil, let L = sb6ChannelLayout(key) else { continue }
-            for p in ["qblk", "qsqm", "ddm"] { a["\(key)::\(p)"] = nil }
-            for (n, v) in L.buffers { a["\(key)::\(n)"] = v }
+            if storedSb6ChannelLayout(key) == nil, let L = sb6ChannelLayout(key) {
+                for p in ["qblk", "qsqm", "ddm"] { a["\(key)::\(p)"] = nil }
+                for (n, v) in L.buffers { a["\(key)::\(n)"] = v }
+            } else if storedSymChannelLayout(key) == nil, symFused.values.allSatisfy({ !$0.keys.contains(key) }),
+                      let L = symChannelLayout(key) {
+                for p in ["qblk", "qs", "d"] { a["\(key)::\(p)"] = nil }
+                for (n, v) in L.buffers { a["\(key)::\(n)"] = v }
+            }
         }
         return RwkvqSidecar(arrays: a, tensors: tensors, naming: naming, nLayer: nLayer, nEmbd: nEmbd,
                             headSize: headSize, vocabSize: vocabSize, symFused: symFused)

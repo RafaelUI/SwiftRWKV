@@ -496,12 +496,13 @@ public final class X070Backbone {
     /// Сколько проекций прошло ядром GEMV sb6 (счётчик для тестов).
     public internal(set) var rwkvqSb6GEMVCalls = 0
 
-    /// Разреженный cmix value (13.12, RwkvqSb6Sparse.swift): вход value —
-    /// relu(key)², на декоде на 85–88 % нулевой; ядро по раскладке sb6 «по
-    /// каналам» пропускает нулевые блоки и читает коды только ненулевых
-    /// каналов. Раскладка хранится ВМЕСТО K3 (перекладка при загрузке
-    /// `.rwkvq`, `sparseValue: true` — умолчание; байты те же); префилл,
-    /// обучение и длинный проход деквантуют из неё побитно как из K3.
+    /// Разреженный cmix value (13.12; sb6 — RwkvqSb6Sparse.swift, sym-6 —
+    /// RwkvqSymSparse.swift): вход value — relu(key)², на декоде на 85–88 %
+    /// нулевой; ядро по раскладке «по каналам» пропускает нулевые блоки и
+    /// читает коды только ненулевых каналов. Раскладка хранится ВМЕСТО
+    /// интерлива (перекладка при загрузке `.rwkvq`, `sparseValue: true` —
+    /// умолчание; байты те же); префилл, обучение и длинный проход
+    /// деквантуют из неё побитно как из интерлива.
     ///
     /// Флаг действует на рекуррентном шаге и коротком проходе (по строке на
     /// запуск) у тензоров, лежащих по каналам; выключен — value считается
@@ -512,11 +513,12 @@ public final class X070Backbone {
     /// Сколько проекций прошло разреженным ядром (счётчик для проверок).
     public internal(set) var sparseValueCalls = 0
     /// Сколько весов базы лежит «по каналам» и их байты (для замеров и проверок).
-    public var sb6ChannelStats: (tensors: Int, bytes: Int) {
+    public var channelStats: (tensors: Int, bytes: Int) {
         guard let sc = rwkvqSidecar else { return (0, 0) }
         var n = 0, bytes = 0
         for world in rwkvqKeys.values {
             if let L = sc.storedSb6ChannelLayout(world) { n += 1; bytes += L.nbytes }
+            if let L = sc.storedSymChannelLayout(world) { n += 1; bytes += L.nbytes }
         }
         return (n, bytes)
     }
@@ -793,6 +795,11 @@ public final class X070Backbone {
             }
             if sparseValueDecode, let lay = sc.storedSb6ChannelLayout(world),
                let y = rows(1, { rwkvqSb6SparseGEMV($0, layout: lay) }) {
+                sparseValueCalls += 1
+                return y.reshaped(lead + [y.shape[1]]).asType(x.dtype)
+            }
+            if sparseValueDecode, let lay = sc.storedSymChannelLayout(world),
+               let y = rows(1, { rwkvqSymSparseGEMV($0, layout: lay) }) {
                 sparseValueCalls += 1
                 return y.reshaped(lead + [y.shape[1]]).asType(x.dtype)
             }

@@ -135,7 +135,8 @@ final class RwkvqSymGEMVTests: XCTestCase {
     /// проход (через него идёт градиент) считает «деквант + матмул».
     func testStepGoesThroughTheKernelAndParallelPassDoesNot() throws {
         let f = try RwkvqModelTests.fixture("reduction")
-        let bb = try X070Backbone.load(fromRwkvq: f.path)
+        // value тоже в интерливе: разреженный value — RwkvqSymSparseTests
+        let bb = try X070Backbone.load(fromRwkvq: f.path, sparseValue: false)
         // Короткий замороженный проход ядрами (shortPassKernelRows, с 12.10
         // включён при загрузке) здесь ВЫКЛЮЧЕН: проверяется, что без него
         // параллельный проход в ядро декода не уходит ни при какой длине.
@@ -248,7 +249,8 @@ final class RwkvqSymGEMVTests: XCTestCase {
     /// фьюза, — и с адаптерами LoRA поверх тоже.
     func testStepWithFusedRKVEqualsUnfused() throws {
         let f = try RwkvqModelTests.fixture("reduction")
-        let bb = try X070Backbone.load(fromRwkvq: f.path)
+        // value тоже в интерливе: разреженный value — RwkvqSymSparseTests
+        let bb = try X070Backbone.load(fromRwkvq: f.path, sparseValue: false)
         bb.useCompiledStep = false          // покомандный путь: сравнение побитное
         XCTAssertEqual(bb.rwkvqSidecar?.symFused.count, 12, "r/k/v сведены на каждом слое")
         let ids = f.ref["input_ids"]!
