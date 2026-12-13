@@ -590,7 +590,7 @@ Both current rwkv-quant presets open this way:
 
 | preset | projections, FFN, head | how they are computed |
 |---|---|---|
-| `compression` | `sb6`, 4–6 bit, block 32 | decode: a GEMV kernel over the compressed codes, no dense matrix. Parallel pass: dequantised by one Metal kernel per call, then an fp16 matmul. With `useNativeKernel: true`: relayouted once into MLX's quantised container, `quantizedMM` on both paths |
+| `compression` | `sb6`, 4–6 bit, block 32 | decode: a GEMV kernel over the compressed codes, no dense matrix; the FFN value projection through a sparse kernel that skips zero inputs (see below). Parallel pass: dequantised by one Metal kernel per call, then an fp16 matmul. With `useNativeKernel: true`: relayouted once into MLX's quantised container, `quantizedMM` on both paths |
 | `reduction` | `sym` (Q6_K-like), 6 and 8 bit, block 16 | decode: a GEMV kernel over the compressed codes, no dense matrix. Parallel pass: dequantised by one Metal kernel per call, then an fp16 matmul — MLX's quantised matmul has no block-16 group, and an inexact relayout would be a different base under the same name |
 
 Everything else in the file (norms, token-shift mixes, the low-rank branches)
@@ -788,6 +788,29 @@ on one model unless stated):
 - **r/k/v of a layer go through one kernel launch** (`rwkvqSymFuseRKV`):
   bit-equal to three launches and free of extra memory. No measurable gain
   here (22.69 → 22.56 ms at 1.5B).
+- **The FFN value projection of `compression` skips zero inputs**
+  (`sparseValueDecode`, on by default). Its input is relu(key)², and on decode
+  85–88 % of it is exactly zero. The kernel skips a block of 32 input channels
+  that is all zero and, in the rest, reads the codes of non-zero channels only.
+  That needs the codes laid out by input channel rather than by output row, so
+  `load(fromRwkvq:)` relayouts the FFN value matrices once while reading the
+  file (`sparseValue: true`, the default): the same bytes in another order,
+  stored *instead of* the K3 layout — the model does not grow. The parallel
+  pass (prefill, training, the long short-pass) dequantises from that layout
+  bit-for-bit as from K3, so its numbers and their references do not move; a
+  short pass (`shortPassKernelRows`) runs the sparse kernel a row per launch —
+  faster than dequantising value for it: a 4-token prefill 36 against 58 ms at
+  1.5B, 68 against 107–117 at 2.9B.
+  Decode of a whole model (M4 Air, release, arms in alternating processes,
+  3 rounds; 7B 2): 1.5B 12.5–12.7 → 10.6 ms/token (−16 %), 2.9B 24.2 →
+  19.4–20.0 (−18…−20 %), 7B 50.7–51.2 → 44.7 (−12…−13 %). Memory, load peak
+  and prefill (512 tokens: 657 ms at 1.5B, 1320 at 2.9B, logits identical) do
+  not change; load takes 0.05–0.09 s longer. KL to the GEMV
+  path 2–4e-7 at 1.5B and 2.9B, 1.7e-7 at 7B — ten times below the noise floor
+  of the format itself (dequantise + matmul against GEMV: 3–4e-6), top-1 the
+  same on 511–512 of 512 tokens. `sparseValue: false` keeps value in K3 and on
+  the GEMV kernel; `useNativeKernel: true` and `reduction` (`sym`) are not
+  affected.
 
 **Generation is pipelined** (`GenerationConfig.pipelined`, on by default;
 `DecodePipeline` for a hand-written loop) — a port of rwkv-quant's

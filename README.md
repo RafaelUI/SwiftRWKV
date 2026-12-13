@@ -181,6 +181,7 @@ Sources/
 │   ├── RwkvqFullConvert.swift   #   the whole x070 weight dictionary from a full export
 │   ├── RwkvqDequant.swift       #   fused Metal dequantisation, one launch
 │   ├── RwkvqNative.swift        #   repacking into MLX's native quantised container
+│   ├── RwkvqSb6Sparse.swift     #   FFN value by input channel: sparse decode kernel, relayout, dequant
 │   └── RwkvqSb6GEMV / SymGEMV / SymRows.swift   # projection kernels per preset
 ├── RWKVGen/                     # backbone, inference, generation, training
 │   ├── X070Backbone.swift       #   canonical RWKV-7 backbone + split + training hooks
