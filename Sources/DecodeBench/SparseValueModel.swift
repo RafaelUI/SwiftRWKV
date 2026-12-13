@@ -32,7 +32,7 @@ private func applySparseCfgEnv() -> String {
 
 /// Сколько весов лежит по каналам и их байты.
 private func sparseLayers(_ bb: X070Backbone) -> (Int, Int) {
-    let s = bb.sb6ChannelStats
+    let s = bb.channelStats
     return (s.tensors, s.bytes)
 }
 
@@ -88,7 +88,81 @@ func sparseValuePrefillArm(_ path: String, _ args: Args) throws {
     print(String(format: "PREFILLV arm=%@ L=%d T=%d prefill_ms=%.1f all=%@ logit_sum=%.6f channels=%d footprint_gb=%.2f",
                  args.batchArm, bb.cfg.nLayer, ids.count, median(ts),
                  ts.map { String(format: "%.0f", $0) }.joined(separator: "/"), h,
-                 bb.sb6ChannelStats.tensors, processFootprintGB()))
+                 bb.channelStats.tensors, processFootprintGB()))
+    fflush(stdout)
+}
+
+/// Перплексия рекуррентным шагом (teacher forcing) по чанкам текста — путь,
+/// который меняет разреженный value. Плечи последовательно в одном процессе:
+/// value в K3 (GEMV), потом по каналам (разреженное ядро); модель первого
+/// плеча отпускается до загрузки второго.
+///     decode-bench --sparse-value-ppl <модель.rwkvq> --text ~/Develop/test.txt [--steps 512]
+/// Чанки разделены строкой «——— CHUNK ———»; категория — по первым символам
+/// (кириллица ru/sr по буквам ј/љ/њ/ћ/ђ/џ, латиница en, код — import/""" , CJK zh).
+/// Вывод: ppl по категориям в обоих плечах и средняя ΔNLL на токен (разреженное −
+/// плотное) с 95 % интервалом парного бутстрэпа по чанкам.
+func sparseValuePPL(_ path: String, _ args: Args) throws {
+    guard let textPath = args.text,
+          let raw = try? String(contentsOf: URL(fileURLWithPath: expand(textPath)), encoding: .utf8),
+          let tok = WorldTokenizer(vocabURL: URL(fileURLWithPath: expand(args.vocab))) else {
+        print("--text <файл> и словарь (--vocab) обязательны"); exit(2)
+    }
+    let chunks = raw.components(separatedBy: "——————————————— CHUNK ———————————————")
+        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+    func category(_ s: String) -> String {
+        let head = String(s.prefix(400))
+        if head.hasPrefix("import ") || head.hasPrefix("\"\"\"") || head.contains("func ") { return "code" }
+        if head.unicodeScalars.contains(where: { (0x4E00 ... 0x9FFF).contains($0.value) }) { return "zh" }
+        if head.contains(where: { "јљњћђџЈЉЊЋЂЏ".contains($0) }) { return "sr" }
+        if head.unicodeScalars.contains(where: { (0x0400 ... 0x04FF).contains($0.value) }) { return "ru" }
+        return "en"
+    }
+    let ids = chunks.map { Array(tok.encode($0).prefix(args.steps + 1)) }
+    let cats = chunks.map(category)
+    // NLL на токен по чанкам, одно плечо
+    func nll(sparse: Bool) throws -> [[Double]] {
+        let bb = try X070Backbone.load(fromRwkvq: expand(path), sparseValue: sparse)
+        var out: [[Double]] = []
+        for c in ids {
+            var st = RWKVState(cfg: bb.cfg)
+            var row: [MLXArray] = []
+            for t in 0 ..< c.count - 1 {
+                let l = bb.step(c[t], state: &st).reshaped([-1]).asType(.float32)
+                let v = logSumExp(l) - l[c[t + 1]]
+                eval(v); st.eval()
+                row.append(v)
+            }
+            out.append(stacked(row).asArray(Float.self).map(Double.init))
+        }
+        print("плечо \(sparse ? "sparse" : "dense"): по каналам \(bb.channelStats.tensors), вызовов разреженного ядра \(bb.sparseValueCalls)")
+        return out
+    }
+    let dense = try nll(sparse: false)
+    GPU.clearCache()
+    let sparse = try nll(sparse: true)
+    func ppl(_ rows: [[Double]], _ sel: [Int]) -> Double {
+        let all = sel.flatMap { rows[$0] }
+        return exp(all.reduce(0, +) / Double(all.count))
+    }
+    let groups = ["ru", "en", "sr", "code", "zh"]
+    for g in groups + ["all"] {
+        let sel = cats.indices.filter { g == "all" || cats[$0] == g }
+        guard !sel.isEmpty else { continue }
+        let n = sel.reduce(0) { $0 + dense[$1].count }
+        // парный бутстрэп по чанкам: средняя ΔNLL на токен
+        var diffs: [Double] = []
+        var rng = SystemRandomNumberGenerator()
+        func meanDiff(_ pick: [Int]) -> Double {
+            var s = 0.0, k = 0
+            for i in pick { for (a, b) in zip(sparse[i], dense[i]) { s += a - b; k += 1 } }
+            return s / Double(k)
+        }
+        let point = meanDiff(sel)
+        for _ in 0 ..< 2000 { diffs.append(meanDiff(sel.map { _ in sel[Int.random(in: 0 ..< sel.count, using: &rng)] })) }
+        diffs.sort()
+        print(String(format: "PPL %-4@ чанков %2d токенов %5d | dense %.4f | sparse %.4f | ΔNLL/ток %+.2e [%+.2e; %+.2e]",
+                     g, sel.count, n, ppl(dense, sel), ppl(sparse, sel), point, diffs[50], diffs[1949]))
+    }
     fflush(stdout)
 }
 

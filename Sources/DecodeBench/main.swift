@@ -133,6 +133,9 @@ struct Args {
     var wdecayBench: String? = nil
     var sparseValueDecode: String? = nil
     var sparseValuePrefill: String? = nil
+    var sparseValuePPL: String? = nil
+    var text: String? = nil
+    var symSparseBench: Double? = nil
     var sparseValueKL: String? = nil
     var wdecayTrain = false
     var skipCmixValue = false
@@ -196,6 +199,9 @@ func parseArgs() -> Args {
         case "--sparse-value-decode": a.sparseValueDecode = it.next()   // модель .rwkvq, --arm dense|sparse
         case "--sparse-value-kl": a.sparseValueKL = it.next()           // модель .rwkvq, --steps N
         case "--sparse-value-prefill": a.sparseValuePrefill = it.next() // модель .rwkvq, --arm dense|sparse, --steps T
+        case "--sparse-value-ppl": a.sparseValuePPL = it.next()         // модель .rwkvq, --text файл, --steps N
+        case "--text": a.text = it.next()
+        case "--sym-sparse-bench": a.symSparseBench = Double(it.next() ?? "0.85")
         case "--wdecay-train": a.wdecayTrain = true
         case "--sb6-sweep": a.sb6Sweep = true; _ = it.next()
         case "--sb6-count": a.sb6CountPath = it.next()
@@ -1182,7 +1188,7 @@ func shortBench(_ path: String, _ args: Args) throws {
     // SHORT_SPARSE=0 — cmix value на коротком проходе деквантом и матмулом
     // вместо разреженного ядра по строке (13.12: что быстрее на коротком проходе)
     if ProcessInfo.processInfo.environment["SHORT_SPARSE"] == "0" { bb.sparseValueDecode = false }
-    print("short-bench: sparseValueDecode=\(bb.sparseValueDecode), по каналам \(bb.sb6ChannelStats.tensors)")
+    print("short-bench: sparseValueDecode=\(bb.sparseValueDecode), по каналам \(bb.channelStats.tensors)")
     let ids: [Int]
     if FileManager.default.fileExists(atPath: expand(args.windows)) {
         let win = try loadArrays(url: URL(fileURLWithPath: expand(args.windows)))["ids"]!
@@ -1287,6 +1293,8 @@ if let path = args.wdecayBench {
 }
 if let path = args.sparseValueDecode { try sparseValueDecodeArm(path, args); exit(0) }
 if let path = args.sparseValuePrefill { try sparseValuePrefillArm(path, args); exit(0) }
+if let path = args.sparseValuePPL { try sparseValuePPL(path, args); exit(0) }
+if let z = args.symSparseBench { symSparseBench(z, args); exit(0) }
 if let path = args.sparseValueKL { try sparseValueKL(path, args); exit(0) }
 
 if let knob = args.knob, let path = args.knobPath {
