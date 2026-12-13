@@ -30,18 +30,23 @@ private func applySparseCfgEnv() -> String {
     return s
 }
 
+/// Сколько весов лежит по каналам и их байты.
+private func sparseLayers(_ bb: X070Backbone) -> (Int, Int) {
+    let s = bb.sb6ChannelStats
+    return (s.tensors, s.bytes)
+}
+
 func sparseValueDecodeArm(_ path: String, _ args: Args) throws {
     let cfgName = applySparseCfgEnv()
-    let bb = try X070Backbone.load(fromRwkvq: expand(path))
-    let cfg = bb.cfg
-    var layers = 0, bytes = 0
+    let sparse: Bool
     switch args.batchArm {
-    case "dense": break
-    case "sparse":
-        (layers, bytes) = bb.buildSparseValueLayouts()
-        bb.sparseValueDecode = true
+    case "dense": sparse = false
+    case "sparse": sparse = true
     default: print("--arm dense | sparse, получено \(args.batchArm)"); exit(2)
     }
+    let bb = try X070Backbone.load(fromRwkvq: expand(path), sparseValue: sparse)
+    let cfg = bb.cfg
+    let (layers, bytes) = sparseLayers(bb)
     let (ids, _) = inputIds(args.steps, vocab: cfg.vocab, vocabPath: args.vocab)
     let (warm, _) = inputIds(args.warmup, vocab: cfg.vocab, vocabPath: args.vocab)
     _ = decode(bb, cfg: cfg, ids: warm)
@@ -60,6 +65,33 @@ func sparseValueDecodeArm(_ path: String, _ args: Args) throws {
     fflush(stdout)
 }
 
+/// Префилл (длинный параллельный проход: value деквантом — из раскладки по
+/// каналам либо из K3), плечо на процесс:
+///     decode-bench --sparse-value-prefill <модель.rwkvq> --arm dense|sparse --steps 512 [--rounds 5]
+func sparseValuePrefillArm(_ path: String, _ args: Args) throws {
+    let sparse = args.batchArm == "sparse"
+    guard sparse || args.batchArm == "dense" else { print("--arm dense | sparse"); exit(2) }
+    let bb = try X070Backbone.load(fromRwkvq: expand(path), sparseValue: sparse)
+    let (ids, _) = inputIds(args.steps, vocab: bb.cfg.vocab, vocabPath: args.vocab)
+    func once() -> (Double, MLXArray) {
+        var st = RWKVState(cfg: bb.cfg)
+        let t = Date()
+        let lg = bb.prefill(ids, state: &st)
+        eval(lg); st.eval()
+        return (Date().timeIntervalSince(t) * 1e3, lg)
+    }
+    _ = once()
+    var ts: [Double] = []
+    var last = MLXArray(0)
+    for _ in 0 ..< args.rounds { let (t, l) = once(); ts.append(t); last = l }
+    let h = last.asType(.float32).sum().item(Float.self)
+    print(String(format: "PREFILLV arm=%@ L=%d T=%d prefill_ms=%.1f all=%@ logit_sum=%.6f channels=%d footprint_gb=%.2f",
+                 args.batchArm, bb.cfg.nLayer, ids.count, median(ts),
+                 ts.map { String(format: "%.0f", $0) }.joined(separator: "/"), h,
+                 bb.sb6ChannelStats.tensors, processFootprintGB()))
+    fflush(stdout)
+}
+
 /// Токены docs/*.md (как FFNSparsityDump / probe_ffn_sparsity.py).
 private func docsIds(_ n: Int, vocabPath: String) -> [Int] {
     let root = URL(fileURLWithPath: expand("~/Develop/SwiftRWKV"))
@@ -74,31 +106,33 @@ private func docsIds(_ n: Int, vocabPath: String) -> [Int] {
 
 func sparseValueKL(_ path: String, _ args: Args) throws {
     let cfgName = applySparseCfgEnv()
-    let bb = try X070Backbone.load(fromRwkvq: expand(path))
-    let cfg = bb.cfg
-    let ids = docsIds(args.steps, vocabPath: args.vocab)
-    // плотный проход: лог-вероятности fp32 на каждом шаге
+    // плотный проход (value в K3, ядро GEMV): лог-вероятности fp32 на каждом шаге;
+    // модель отпускается до загрузки второй (7B вдвоём не помещается)
     var ref: [MLXArray] = []
-    var st = RWKVState(cfg: cfg)
-    for id in ids {
-        let l = bb.step(id, state: &st).reshaped([-1]).asType(.float32)
-        let lp = l - logSumExp(l, keepDims: true)
-        eval(lp); st.eval()
-        ref.append(lp)
+    let ids: [Int]
+    let cfg: X070Config
+    do {
+        let dense = try X070Backbone.load(fromRwkvq: expand(path), sparseValue: false)
+        cfg = dense.cfg
+        ids = docsIds(args.steps, vocabPath: args.vocab)
+        var st = RWKVState(cfg: cfg)
+        for id in ids {
+            let l = dense.step(id, state: &st).reshaped([-1]).asType(.float32)
+            let lp = l - logSumExp(l, keepDims: true)
+            eval(lp); st.eval()
+            ref.append(lp)
+        }
     }
+    GPU.clearCache()
     // SPARSE_KL_BASELINE=1 — пол шума: вместо разреженного value второй проход
     // идёт плотным путём с деквантом и matmul (ядро GEMV sb6 выключено), то есть
     // другим законным порядком сложения той же арифметики.
     let baseline = ProcessInfo.processInfo.environment["SPARSE_KL_BASELINE"] == "1"
-    var layers = 0, bytes = 0
-    if baseline {
-        bb.rwkvqSb6DecodeKernel = false
-    } else {
-        (layers, bytes) = bb.buildSparseValueLayouts()
-        bb.sparseValueDecode = true
-    }
+    let bb = try X070Backbone.load(fromRwkvq: expand(path), sparseValue: !baseline)
+    if baseline { bb.rwkvqSb6DecodeKernel = false }
+    let (layers, bytes) = sparseLayers(bb)
     let calls0 = bb.sparseValueCalls
-    st = RWKVState(cfg: cfg)
+    var st = RWKVState(cfg: cfg)
     var kl: [Double] = [], dmax: [Double] = []
     var agree = 0
     for (t, id) in ids.enumerated() {

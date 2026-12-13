@@ -132,6 +132,7 @@ struct Args {
     var batchArm = "batch"
     var wdecayBench: String? = nil
     var sparseValueDecode: String? = nil
+    var sparseValuePrefill: String? = nil
     var sparseValueKL: String? = nil
     var wdecayTrain = false
     var skipCmixValue = false
@@ -194,6 +195,7 @@ func parseArgs() -> Args {
         case "--wdecay-bench": a.wdecayBench = it.next()
         case "--sparse-value-decode": a.sparseValueDecode = it.next()   // модель .rwkvq, --arm dense|sparse
         case "--sparse-value-kl": a.sparseValueKL = it.next()           // модель .rwkvq, --steps N
+        case "--sparse-value-prefill": a.sparseValuePrefill = it.next() // модель .rwkvq, --arm dense|sparse, --steps T
         case "--wdecay-train": a.wdecayTrain = true
         case "--sb6-sweep": a.sb6Sweep = true; _ = it.next()
         case "--sb6-count": a.sb6CountPath = it.next()
@@ -1069,7 +1071,9 @@ func loadProfile(_ path: String, _ args: Args) throws {
     let f0 = processFootprintGB()
     GPU.resetPeakMemory()
     let t = Date()
-    let bb = try X070Backbone.load(fromRwkvq: expand(path), useNativeKernel: args.native)
+    // --arm dense — cmix value в K3 (без перекладки по каналам, 13.12)
+    let bb = try X070Backbone.load(fromRwkvq: expand(path), useNativeKernel: args.native,
+                                   sparseValue: args.batchArm != "dense")
     let dt = Date().timeIntervalSince(t)
     print(String(format: "загрузка %.2f с | MLX активная %.3f, кеш %.3f, пик %.3f ГБ | footprint +%.3f ГБ | emb %@",
                  dt, gb(GPU.activeMemory), gb(GPU.cacheMemory), gb(GPU.peakMemory),
@@ -1175,8 +1179,17 @@ func prefillProfile(_ path: String, _ args: Args) throws {
 /// «деквант + fp16-матмул», чередованием в одном процессе, по длинам.
 func shortBench(_ path: String, _ args: Args) throws {
     let bb = try X070Backbone.load(fromRwkvq: expand(path))
-    let win = try loadArrays(url: URL(fileURLWithPath: expand(args.windows)))["ids"]!
-    let ids = win[0].asArray(Int32.self).map(Int.init)
+    // SHORT_SPARSE=0 — cmix value на коротком проходе деквантом и матмулом
+    // вместо разреженного ядра по строке (13.12: что быстрее на коротком проходе)
+    if ProcessInfo.processInfo.environment["SHORT_SPARSE"] == "0" { bb.sparseValueDecode = false }
+    print("short-bench: sparseValueDecode=\(bb.sparseValueDecode), по каналам \(bb.sb6ChannelStats.tensors)")
+    let ids: [Int]
+    if FileManager.default.fileExists(atPath: expand(args.windows)) {
+        let win = try loadArrays(url: URL(fileURLWithPath: expand(args.windows)))["ids"]!
+        ids = win[0].asArray(Int32.self).map(Int.init)
+    } else {
+        ids = inputIds(64, vocab: bb.cfg.vocab, vocabPath: args.vocab).0
+    }
     func run(_ T: Int, _ kernels: Bool, recurrent: Bool = false) -> Double {
         bb.shortPassKernelRows = kernels ? 1 << 20 : 0
         defer { bb.shortPassKernelRows = 0 }
@@ -1273,6 +1286,7 @@ if let path = args.wdecayBench {
     exit(0)
 }
 if let path = args.sparseValueDecode { try sparseValueDecodeArm(path, args); exit(0) }
+if let path = args.sparseValuePrefill { try sparseValuePrefillArm(path, args); exit(0) }
 if let path = args.sparseValueKL { try sparseValueKL(path, args); exit(0) }
 
 if let knob = args.knob, let path = args.knobPath {
