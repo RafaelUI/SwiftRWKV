@@ -41,6 +41,24 @@
   `castWKVOutputToComputeDType = false` явно (эталоны сняты без приведения).
 - `swift test` — debug; любой замер скорости — только `-c release`.
 
+## 13.12 (ночь) — сверка .pth с rwkv-metal, мутации приведены к коду, релиз 0.5.0
+
+- **Состояние RWKV-PEFT против rwkv-metal 0.5.0** (`official_state.py`): `PEFTStateMetalTests` (3)
+  на эталоне `Scripts/dump_peft_metal.py` (свёртка 64 токенов World 0.1B в fp32,
+  `save_official_state` fp32 и bf16): файлы читаются `importPEFT` побитно (bf16 — ровно
+  округление); своя свёртка тех же токенов к файлу 3.6e-7, к транспонированному 1.38;
+  файл `exportPEFT` читается `load_official_state` побитно (`--check-swift`). Остальное из
+  rwkv-metal 0.5.0 (`doc_start`, `t_chunk`, веса лосса) — по мере надобности.
+- **Мутации**: заглушка `mutate.sh` (только «ровно одно вхождение», `w1213/mutcheck.py`) по
+  всем наборам нашла 63 неприменимые мутации в 22 наборах (5 сдвинуты правками 13.12). 61
+  переписаны на нынешний код, 2 сняты с причиной («таблица раскладок потоков» — выход от
+  (NSG, RS) побитно не зависит; «.topLayers на квантованной базе» — разрешён намеренно).
+  Исправленные прогнаны настоящим `mutate.sh` (`w1213/run_fixed.py`, `mut_fixed.json`) —
+  64 из 64 пойманы. Все 856 мутаций применимы. **Проверка заглушкой — перед каждым
+  релизом**: `w1213/mc/` (копии наборов с `M=…/mutcheck.sh`).
+- **Релиз 0.5.0**: README (раздел последнего тега), тег `v0.5.0` с сообщением
+  (`w1213/tag_v050.txt`), GitHub release.
+
 ## 13.12 (вечер) — пороги фикстур, порог короткого прохода, перплексия, REDUCTION
 
 Коммиты 960bdef, e2a7b2a, b4e7dd0, 20ad9f3, 5b9553b (+ этот). Предыдущие (до 3a914e3) запушены.
@@ -79,7 +97,7 @@
   фикстуре их нет); `mutations_sym_sparse.sh` 21 из 21; две равносильные записаны:
   «fp16 во float» (IEEE: одно округление того же точного произведения) и «q·s − 32·s»
   (Metal fast-math сводит обратно).
-- Полный прогон: 747 тестов, 9 пропущено, **0 красных** (после правки RwkvqSymGEMVTests —
+- Полный прогон: 747 тестов, 9 пропущено, **0 красных**; перед релизом 0.5.0 — 750, 0 красных (после правки RwkvqSymGEMVTests —
   `sparseValue: false`, он про счётчики sym-GEMV). `check_docs` зелёный.
 
 ## 13.12 (день) — разреженный cmix value ВСТРОЕН (слово Алексея «да»)
@@ -493,10 +511,6 @@ Neuron (системная строка «Ты — Neuron…» → состоя�
 - REDUCTION 1.5B/2.9B на диске нет (потеряны): для замера разреженного value на крупных
   sym нужен плотный `.pth` (HF BlinkDL, ~3 ГБ для 1.5B) и ~2.5 ч GPTQ — спросить Алексея.
 
-- `Scripts/mutations_state_scope.sh`: 6 из 25 мутаций устарели (подстрок нет в коде уже
-  в b9fcde7 — `RWKVBlock`, `Embedder`, `EmbeddingMetrics`, `EmbeddingObjective`); 19 применимых
-  пойманы. Обновить подстроки.
-
 - Ранняя остановка по умолчанию для Neuron 0.4B (или меньше шагов).
 - Neuron для экспорта в `.pth` — переобучить с `--init fold-wkv`, 3 сида.
 - Neuro (приложение): файл и API состояния готовы; обучение 1.5B над
@@ -739,6 +753,11 @@ for p in reduction compression; do
   python -m rwkv_quant.formats.export_mlx ~/Develop/WKV-kvant/files_0110/0p1b_$p.rwkvq \
       ~/Develop/SwiftRWKV/.testdata/rwkvq2_$p.rwkvq_mlx
 done
+
+# 3б. обмен состоянием RWKV-PEFT с rwkv-metal 0.5.0 (PEFTStateMetalTests, 13.12)
+cd ~/Develop/rwkv-metal && .venv/bin/python ~/Develop/SwiftRWKV/Scripts/dump_peft_metal.py
+#   -> .testdata/peft_metal_{fp32,bf16}.pth, peft_metal_ref.safetensors
+#   обратно (после swift test --filter PEFTStateMetalTests): dump_peft_metal.py --check-swift
 
 # 4. срез LitRetrieval (120 строк, по 40 на задачу) и словарь World
 #    режется из ~/Develop/retrieval_literature/train.jsonl, тексты до 600
