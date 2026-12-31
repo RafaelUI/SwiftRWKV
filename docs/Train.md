@@ -525,6 +525,17 @@ cache.
 | encoding memory without a ceiling | 13 GB, machine swapped | single run |
 | grad accumulation, accum=2 vs accum=1 on equal microbatches | identical | — |
 | trainer refactor, training trajectory | matched to 9 significant figures | via `git stash` |
+| differentiable WKV forward + backward, 24 layers at the 1.5B shape (`wkv7BackwardV3`) | v2 229 ms → v3 105 ms at T 512; 936 → 405 at T 2048 | arms alternating in one process, release |
+| QLoRA step, 1.5B `.rwkvq`, T 512, block checkpoint, v2 → v3 | 2537 → 2444 ms (−3.7 %) | arms alternating in one process |
+| LoRA on Russian prose, 1.5B `.rwkvq`, 40 steps, 2 seeds, v2 → v3 | held-out loss equal within 0.001; step −2…−3 %; same memory | separate processes |
+
+**The backward WKV kernel is v3 by default** (`wkv7BackwardV3`, port of
+rwkv-metal 0.5.1). A state column is split across `wkv7BackwardV3P = 4` lanes of
+one SIMD group, with `simd_shuffle_xor` reductions, instead of one thread
+holding three 64-float arrays (which spilled registers). Only the summation
+order changes (~2e-7 against v2). The forward kernel is unchanged on purpose:
+its output stays bit-identical to the frozen pass, which the state cache relies
+on. `wkv7BackwardV3 = false` restores v2.
 
 Two exactness claims worth knowing when you benchmark:
 

@@ -394,6 +394,163 @@ private func ckptBwdKernelV2(H: Int, T: Int, wRaw: Bool) -> MLXFastKernel {
     return kern
 }
 
+// ── Обратное ядро v3 (31.12, порт `_get_ckpt_bwd_v3` из rwkv-metal 0.5.1) ─────
+//
+// v2 держит на поток три массива по 64 float (stT, dst, dstT) и упирается в
+// регистры: в rwkv-metal gpudebug показал 96 регистров (предел), сброс 800
+// байт на поток, ALU 4.7 %. Здесь столбец i делят P соседних линий ОДНОЙ
+// SIMD-группы (tid = i·P + q), у каждой — свои JN = 64/P элементов. Скалярные
+// произведения — частичная сумма и `simd_shuffle_xor` по P линиям: без
+// threadgroup-памяти и лишних барьеров. Входы шага грузит и выходы пишет линия
+// q == 0; скаляры столбца (r[i], w[i], …) читаются из threadgroup в месте
+// использования, без копий в регистры (−3.7 % в rwkv-metal, побитно то же).
+// Барьер ПЕРЕД записью dsb_sh не нужен: прошлый шаг дочитал dsb_sh до своего
+// последнего барьера.
+//
+// Числа: меняется только порядок сложения (в rwkv-metal к v2 ~2.5e-7 от
+// максимума); прямой проход не тронут — согласие с замороженным ядром
+// (WKV7StateTests) остаётся побитным. P = 4 лучше всего на M4 (rwkv-metal:
+// P = 2 медленнее на 18–21 %, 8 — на 13 %).
+private var ckptBwd3Cache: [String: MLXFastKernel] = [:]
+
+/// x += simd_shuffle_xor(x, o) по o = P/2 … 1: после — сумма P линий у каждой.
+private func xorReduce(_ x: String, _ P: Int) -> String {
+    var out = "", o = P >> 1
+    while o >= 1 { out += "\n            \(x) += simd_shuffle_xor(\(x), \(o)u);"; o >>= 1 }
+    return out
+}
+
+/// Скалярное произведение части столбца (два аккумулятора) и сведение по P линиям.
+private func dotV3(_ dst: String, _ ea: (String) -> String, _ eb: (String) -> String, _ P: Int) -> String {
+    "            float \(dst);\n"
+    + "            { float _a0=0.0f, _a1=0.0f;\n"
+    + "              for (uint jj=0; jj<JN_C; jj+=2) {\n"
+    + "                  _a0 += \(ea("jj"))*\(eb("j0+jj"));\n"
+    + "                  _a1 += \(ea("jj+1"))*\(eb("j0+jj+1")); }\n"
+    + "              \(dst) = _a0 + _a1; }" + xorReduce(dst, P)
+}
+
+private func ckptBwdKernelV3(H: Int, T: Int, P: Int, wRaw: Bool) -> MLXFastKernel {
+    precondition([2, 4, 8, 16].contains(P), "P обратного ядра v3: 2, 4, 8 или 16, а не \(P)")
+    let key = "\(H)_\(T)_P\(P)" + (wRaw ? "_wraw" : "")
+    if let k = ckptBwd3Cache[key] { return k }
+    let N = T / WKV7_CHUNK
+    var header = """
+    constant uint HEAD_SIZE_C = \(WKV7_HEAD_SIZE);
+    constant uint T_C         = \(T);
+    constant uint CHUNK_C     = \(WKV7_CHUNK);
+    constant uint N_CHUNKS_C  = \(N);
+    constant uint H_C         = \(H);
+    constant uint P_C         = \(P);
+    constant uint JN_C        = \(WKV7_HEAD_SIZE / P);
+    """
+    let dr = dotV3("dr", { "stT[\($0)]" }, { "dy_sh[\($0)]" }, P)
+    let da = dotV3("da", { "stT[\($0)]" }, { "dsb_sh[\($0)]" }, P)
+    let red5 = ["dw", "dkv", "dvv", "db", "dsb"].map { xorReduce($0, P) }.joined()
+    var source = """
+        // поток tid: столбец i = tid / P_C, его часть j0..j0+JN_C-1 (q = tid % P_C)
+        uint tid  = thread_position_in_threadgroup.x;
+        uint i    = tid / P_C, q = tid % P_C;
+        uint j0   = q * JN_C;
+        uint bhi  = threadgroup_position_in_grid.x;
+        uint bidx = bhi / H_C, hi = bhi % H_C;
+
+        threadgroup float r_sh[HEAD_SIZE_C], w_sh[HEAD_SIZE_C], k_sh[HEAD_SIZE_C];
+        threadgroup float v_sh[HEAD_SIZE_C], a_sh[HEAD_SIZE_C], b_sh[HEAD_SIZE_C];
+        threadgroup float dy_sh[HEAD_SIZE_C], sa_sh[HEAD_SIZE_C], dsb_sh[HEAD_SIZE_C];
+        threadgroup float wf_sh[HEAD_SIZE_C];
+
+        // stT[jj] = h[j0+jj][i], dst[jj] = dS[i][j0+jj], dstT[jj] = dS[j0+jj][i]
+        float stT[JN_C], dst[JN_C], dstT[JN_C];
+        uint hbase = (bidx*H_C+hi)*HEAD_SIZE_C*HEAD_SIZE_C;
+        uint hrow  = hbase + i*HEAD_SIZE_C;
+        for (uint jj=0; jj<JN_C; jj++) {
+            dst[jj]  = d_h_out[hrow + j0 + jj];
+            dstT[jj] = d_h_out[hbase + (j0+jj)*HEAD_SIZE_C + i];
+        }
+        for (int c=(int)N_CHUNKS_C-1; c>=0; c--) {
+            uint ckb = ((bidx*H_C+hi)*N_CHUNKS_C+(uint)c)*HEAD_SIZE_C*HEAD_SIZE_C;
+            for (uint jj=0; jj<JN_C; jj++) stT[jj] = h_ckpts[ckb + (j0+jj)*HEAD_SIZE_C + i];
+            for (int t=(int)CHUNK_C-1; t>=0; t--) {
+                uint base = ((bidx*T_C+(uint)c*CHUNK_C+(uint)t)*H_C+hi)*HEAD_SIZE_C;
+                if (q == 0) {
+                    r_sh[i]=r[base+i]; w_sh[i]=w[base+i]; k_sh[i]=k[base+i];
+                    v_sh[i]=v[base+i]; a_sh[i]=a[base+i]; b_sh[i]=b[base+i];
+                    dy_sh[i]=d_out[base+i]; sa_sh[i]=sa_fwd[base+i];
+                }
+                threadgroup_barrier(mem_flags::mem_threadgroup);
+
+                // dr[i] = sum_j h[j][i]*dy[j] — состояние ДО реконструкции
+    \(dr)
+                if (q == 0) dr_out[base+i] = dr;
+
+                // h_prev[j][i] = (h[j][i] - v[j]*k[i] - sa[j]*b[i]) / w[i]
+                float iwi = 1.0f/w_sh[i];
+                for (uint jj=0; jj<JN_C; jj++) {
+                    uint j = j0 + jj;
+                    stT[jj]   = (stT[jj] - v_sh[j]*k_sh[i] - sa_sh[j]*b_sh[i]) * iwi;
+                    dst[jj]  += dy_sh[i]*r_sh[j];
+                    dstT[jj] += r_sh[i]*dy_sh[j];
+                }
+                float dw0=0.0f,dw1=0.0f, dkv0=0.0f,dkv1=0.0f, dvv0=0.0f,dvv1=0.0f;
+                float db0=0.0f,db1=0.0f, dsb0=0.0f,dsb1=0.0f;
+                for (uint jj=0; jj<JN_C; jj+=2) {
+                    uint j = j0 + jj;
+                    float tA=dstT[jj], tB=dstT[jj+1], sA=stT[jj], sB=stT[jj+1];
+                    float uA=dst[jj],  uB=dst[jj+1];
+                    dw0  += tA*sA;         dw1  += tB*sB;
+                    dkv0 += tA*v_sh[j];    dkv1 += tB*v_sh[j+1];
+                    db0  += tA*sa_sh[j];   db1  += tB*sa_sh[j+1];
+                    dvv0 += uA*k_sh[j];    dvv1 += uB*k_sh[j+1];
+                    dsb0 += uA*b_sh[j];    dsb1 += uB*b_sh[j+1];
+                }
+                float dw=dw0+dw1, dkv=dkv0+dkv1, dvv=dvv0+dvv1, db=db0+db1, dsb=dsb0+dsb1;\(red5)
+                if (q == 0) {
+                    dw_out[base+i] = dw;
+                    dk_out[base+i] = dkv; dv_out[base+i] = dvv; db_out[base+i] = db;
+                    dsb_sh[i] = dsb;
+                }
+                threadgroup_barrier(mem_flags::mem_threadgroup);
+
+                // da[i] = sum_j h_prev[j][i]*dSb[j]
+    \(da)
+                if (q == 0) da_out[base+i] = da;
+
+                for (uint jj=0; jj<JN_C; jj++) {
+                    uint j = j0 + jj;
+                    dst[jj]  = dst[jj]*w_sh[j] + dsb*a_sh[j];
+                    dstT[jj] = dstT[jj]*w_sh[i] + a_sh[i]*dsb_sh[j];
+                }
+                threadgroup_barrier(mem_flags::mem_threadgroup);
+            }
+        }
+        for (uint jj=0; jj<JN_C; jj++) dh_in_out[hrow + j0 + jj] = dst[jj];
+    """
+    if wRaw {
+        // тот же w, что в прямом ядре, и множитель dw/draw (как у v2); пишет линия q == 0
+        source = sub1(source, "w_sh[i]=w[base+i];",
+                      "float _s = wkv_sig(w[base+i]); float _w = metal::precise::exp(-0.606531f * _s); "
+                      + "w_sh[i] = _w; wf_sh[i] = -0.606531f * _w * (_s * (1.0f - _s));")
+        source = sub1(source, "dw_out[base+i] = dw;", "dw_out[base+i] = dw * wf_sh[i];")
+        header += wkvDecayHelpers
+    }
+    let kern = MLXFast.metalKernel(
+        name: "wkv7_ckpt_bwd3_H\(H)_T\(T)_P\(P)" + (wRaw ? "_wraw" : ""),
+        inputNames: ["r","w","k","v","a","b","h_ckpts","sa_fwd","d_out","d_h_out"],
+        outputNames: ["dr_out","dw_out","dk_out","dv_out","da_out","db_out","dh_in_out"],
+        source: source, header: header
+    )
+    ckptBwd3Cache[key] = kern
+    return kern
+}
+
+/// Обратное ядро v3 (столбец делят `wkv7BackwardV3P` линий SIMD-группы) — по
+/// умолчанию; false — `wkv7BackwardV2` решает между v2 и прежним. Читается на
+/// каждый вызов VJP: A/B в одном процессе.
+public nonisolated(unsafe) var wkv7BackwardV3 = true
+/// Сколько линий делят столбец состояния в обратном ядре v3 (2, 4, 8, 16).
+public nonisolated(unsafe) var wkv7BackwardV3P = 4
+
 /// Обратное ядро обучаемого WKV: true — по схеме Бо Пэна (`ckptBwdKernelV2`),
 /// false — прежнее. Читается на каждый вызов VJP: A/B в одном процессе.
 public nonisolated(unsafe) var wkv7BackwardV2 = true
@@ -474,11 +631,13 @@ public func wkv7TrainWithState(
     func backward(_ primals: [MLXArray], saFwd: MLXArray, hCkpts: MLXArray,
                   dOut: MLXArray, dHOut: MLXArray?) -> [MLXArray] {
         let dH = dHOut?.asType(.float32) ?? MLXArray.zeros([B, H, D, D], dtype: .float32)
-        let kern = wkv7BackwardV2 ? ckptBwdKernelV2(H: H, T: T, wRaw: wRaw)
+        let P = wkv7BackwardV3 ? wkv7BackwardV3P : 1
+        let kern = wkv7BackwardV3 ? ckptBwdKernelV3(H: H, T: T, P: P, wRaw: wRaw)
+                 : wkv7BackwardV2 ? ckptBwdKernelV2(H: H, T: T, wRaw: wRaw)
                                   : ckptBwdKernel(H: H, T: T, wRaw: wRaw)
         return kern(
             primals[0 ..< 6].map { $0.asType(.float32) } + [hCkpts, saFwd, dOut.asType(.float32), dH],
-            grid: (B*H*D, 1, 1), threadGroup: (D, 1, 1),
+            grid: (B*H*D*P, 1, 1), threadGroup: (D*P, 1, 1),
             outputShapes: Array(repeating: [B,T,H,D], count: 6) + [[B,H,D,D]],
             outputDTypes: Array(repeating: DType.float32, count: 7)
         )

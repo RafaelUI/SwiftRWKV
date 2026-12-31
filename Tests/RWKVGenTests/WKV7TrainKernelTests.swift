@@ -38,11 +38,14 @@ final class WKV7TrainKernelTests: XCTestCase {
 
     static let names = ["dr", "dw", "dk", "dv", "da", "db", "dh_in"]
 
-    func kernelGrads(_ c: Case, v2: Bool, keep: Bool) -> [MLXArray] {
-        wkv7BackwardV2 = v2; wkv7KeepForwardOutputs = keep
-        defer { wkv7BackwardV2 = true; wkv7KeepForwardOutputs = true }
+    /// v3 = true — обратное ядро v3 с `P` линиями на столбец; иначе `v2` решает
+    /// между v2 и прежним (v3 при этом выключено явно: оно по умолчанию).
+    func kernelGrads(_ c: Case, v2: Bool = true, keep: Bool = true, v3: Bool = false, P: Int = 4,
+                     wRaw: Bool = false) -> [MLXArray] {
+        wkv7BackwardV2 = v2; wkv7KeepForwardOutputs = keep; wkv7BackwardV3 = v3; wkv7BackwardV3P = P
+        defer { wkv7BackwardV2 = true; wkv7KeepForwardOutputs = true; wkv7BackwardV3 = true; wkv7BackwardV3P = 4 }
         let f = grad({ (i: [MLXArray]) -> [MLXArray] in
-            let (o, h) = wkv7TrainWithState(i[0], i[1], i[2], i[3], i[4], i[5], i[6])
+            let (o, h) = wkv7TrainWithState(i[0], i[1], i[2], i[3], i[4], i[5], i[6], wRaw: wRaw)
             return [(o * c.g).sum() + (h * c.gh).sum()]
         }, argumentNumbers: Array(0 ..< 7))
         let d = f(c.ins); eval(d); return d
@@ -162,5 +165,64 @@ final class WKV7TrainKernelTests: XCTestCase {
         XCTAssertFalse(RWKVAblation.skipProjectionBackward)
         XCTAssertTrue(wkv7BackwardV2)
         XCTAssertTrue(wkv7KeepForwardOutputs)
+        XCTAssertTrue(wkv7BackwardV3)
+        XCTAssertEqual(wkv7BackwardV3P, 4)
+    }
+
+    // ── Обратное ядро v3 (31.12, порт из rwkv-metal 0.5.1) ─────────────────
+
+    /// v3 сходится с автоградом эталона по всем семи выходам при P 2, 4, 8.
+    func testV3MatchesReference() {
+        let c = makeCase(seed: 21)
+        let ref = referenceGrads(c)
+        for P in [4, 2, 8] {
+            let got = kernelGrads(c, v3: true, P: P)
+            let errs = zip(ref, got).map { rel($0, $1) }
+            print("ОБРАТНОЕ ЯДРО v3, P = \(P), к эталону: "
+                  + zip(Self.names, errs).map { String(format: "%@ %.1e", $0, $1) }.joined(separator: ", "))
+            for (n, e) in zip(Self.names, errs) { XCTAssertLessThan(e, 1e-3, "\(n), P = \(P)") }
+            for (n, gk) in zip(Self.names, got) {
+                XCTAssertGreaterThan(MLX.abs(gk).max().item(Float.self), 0, "\(n) нулевой, P = \(P)")
+            }
+        }
+    }
+
+    /// v3 и v2 считают одно и то же (меняется только порядок сложения): fp32,
+    /// порог 2e-5 от максимума — на малой форме, на форме 1.5B (H = 32, B = 1) и
+    /// на широкой сетке; переключатель действительно меняет ядро.
+    func testV3AgreesWithV2() {
+        for (B, T, H) in [(2, 48, 3), (1, 64, 32), (20, 32, 2)] {
+            let c = makeCase(B: B, T: T, H: H, seed: 31)
+            let v2 = kernelGrads(c, v2: true), v3 = kernelGrads(c, v3: true)
+            let errs = zip(v2, v3).map { rel($0, $1) }
+            print("v3 к v2, B\(B) T\(T) H\(H): "
+                  + zip(Self.names, errs).map { String(format: "%@ %.1e", $0, $1) }.joined(separator: ", "))
+            for (n, e) in zip(Self.names, errs) { XCTAssertLessThan(e, 2e-5, "\(n), B\(B) T\(T) H\(H)") }
+            XCTAssertGreaterThan(zip(v2, v3).map { mismatches($0, $1) }.reduce(0, +), 0,
+                                 "переключатель wkv7BackwardV3 ничего не меняет")
+        }
+    }
+
+    /// Сырое затухание (`wRaw`): v3 — тот же w и тот же множитель dw/draw, что v2.
+    func testV3WRawAgreesWithV2() {
+        let c0 = makeCase(seed: 41)
+        MLXRandom.seed(42)
+        let raw = MLXRandom.normal(c0.ins[1].shape) * 3.0 - 2.0
+        var ins = c0.ins; ins[1] = raw
+        let c = Case(ins: ins, g: c0.g, gh: c0.gh)
+        let v2 = kernelGrads(c, v2: true, wRaw: true), v3 = kernelGrads(c, v3: true, wRaw: true)
+        let errs = zip(v2, v3).map { rel($0, $1) }
+        print("v3 к v2, сырое w: " + zip(Self.names, errs).map { String(format: "%@ %.1e", $0, $1) }.joined(separator: ", "))
+        for (n, e) in zip(Self.names, errs) { XCTAssertLessThan(e, 2e-5, n) }
+        // и путь действительно сырой: без wRaw градиент по w другой
+        let plain = kernelGrads(c, v3: true)
+        XCTAssertGreaterThan(rel(v3[1], plain[1]), 1e-2, "wRaw не дошёл до ядра v3")
+    }
+
+    /// С v3 удержание выходов прямого ядра и пересчёт дают побитно одно и то же.
+    func testV3KeptAndRecomputedAreBitwiseEqual() {
+        let c = makeCase(seed: 51)
+        let kept = kernelGrads(c, keep: true, v3: true), rec = kernelGrads(c, keep: false, v3: true)
+        for (name, (x, y)) in zip(Self.names, zip(kept, rec)) { XCTAssertEqual(mismatches(x, y), 0, name) }
     }
 }
