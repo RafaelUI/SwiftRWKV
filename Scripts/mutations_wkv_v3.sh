@@ -51,3 +51,13 @@ run "строка dS: a по i вместо j" \
     "$K" 'dst[jj]  = dst[jj]*w_sh[j] + dsb*a_sh[j];' 'dst[jj]  = dst[jj]*w_sh[j] + dsb*a_sh[i];'
 run "dh_in: без смещения части столбца" \
     "$K" 'for (uint jj=0; jj<JN_C; jj++) dh_in_out[hrow + j0 + jj] = dst[jj];' 'for (uint jj=0; jj<JN_C; jj++) dh_in_out[hrow + jj] = dst[jj];'
+run "v3: dw по строке вместо колонки" \
+    "$K" 'dw0 += tA*sA; dw1 += tB*sB;' 'dw0 += uA*sA; dw1 += uB*sB;'
+run "v3: dk: k вместо v" \
+    "$K" 'dkv0 += tA*v_sh[j]; dkv1 += tB*v_sh[j+1];' 'dkv0 += tA*k_sh[j]; dkv1 += tB*k_sh[j+1];'
+run "v3: db: a вместо sa" \
+    "$K" 'db0 += tA*sa_sh[j]; db1 += tB*sa_sh[j+1];' 'db0 += tA*a_sh[j]; db1 += tB*a_sh[j+1];'
+run "v3: dv: v вместо k" \
+    "$K" 'dvv0 += uA*k_sh[j]; dvv1 += uB*k_sh[j+1];' 'dvv0 += uA*v_sh[j]; dvv1 += uB*v_sh[j+1];'
+run "v3: dsb: k вместо b" \
+    "$K" 'dsb0 += uA*b_sh[j]; dsb1 += uB*b_sh[j+1];' 'dsb0 += uA*k_sh[j]; dsb1 += uB*k_sh[j+1];'

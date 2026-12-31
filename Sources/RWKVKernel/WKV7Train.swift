@@ -498,11 +498,11 @@ private func ckptBwdKernelV3(H: Int, T: Int, P: Int, wRaw: Bool) -> MLXFastKerne
                     uint j = j0 + jj;
                     float tA=dstT[jj], tB=dstT[jj+1], sA=stT[jj], sB=stT[jj+1];
                     float uA=dst[jj],  uB=dst[jj+1];
-                    dw0  += tA*sA;         dw1  += tB*sB;
-                    dkv0 += tA*v_sh[j];    dkv1 += tB*v_sh[j+1];
-                    db0  += tA*sa_sh[j];   db1  += tB*sa_sh[j+1];
-                    dvv0 += uA*k_sh[j];    dvv1 += uB*k_sh[j+1];
-                    dsb0 += uA*b_sh[j];    dsb1 += uB*b_sh[j+1];
+                    dw0 += tA*sA; dw1 += tB*sB;
+                    dkv0 += tA*v_sh[j]; dkv1 += tB*v_sh[j+1];
+                    db0 += tA*sa_sh[j]; db1 += tB*sa_sh[j+1];
+                    dvv0 += uA*k_sh[j]; dvv1 += uB*k_sh[j+1];
+                    dsb0 += uA*b_sh[j]; dsb1 += uB*b_sh[j+1];
                 }
                 float dw=dw0+dw1, dkv=dkv0+dkv1, dvv=dvv0+dvv1, db=db0+db1, dsb=dsb0+dsb1;\(red5)
                 if (q == 0) {

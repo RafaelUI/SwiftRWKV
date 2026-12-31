@@ -43,8 +43,8 @@ run "чекпоинт состояния: строка вместо колонк
 run "вклад dy в строку градиента: k вместо r" \
     "$WK" 'dst[j]  += dyi*r_sh[j];' 'dst[j]  += dyi*k_sh[j];'
 run "переключатель ядра не действует" \
-    "$WK" 'let kern = wkv7BackwardV2 ? ckptBwdKernelV2(H: H, T: T, wRaw: wRaw)' \
-          'let kern = false ? ckptBwdKernelV2(H: H, T: T, wRaw: wRaw)'
+    "$WK" ': wkv7BackwardV2 ? ckptBwdKernelV2(H: H, T: T, wRaw: wRaw)' \
+          ': false ? ckptBwdKernelV2(H: H, T: T, wRaw: wRaw)'
 run "примелы идут в обратное ядро в своих типах" \
     "$WK" 'primals[0 ..< 6].map { $0.asType(.float32) } + [hCkpts, saFwd, dOut.asType(.float32), dH],' \
           'Array(primals[0 ..< 6]) + [hCkpts, saFwd, dOut.asType(.float32), dH],'
