@@ -145,16 +145,17 @@ func trainBench(_ path: String, _ o: TrainBenchOptions) throws {
                     return median(zip(st.dropFirst(), st).map { $0.timeIntervalSince($1) * 1e3 })
                 }
                 // ядра обучаемого WKV: три плеча чередованием в одном процессе
-                func arm(_ v2: Bool, _ keep: Bool) -> Double {
-                    wkv7BackwardV2 = v2; wkv7KeepForwardOutputs = keep
-                    defer { wkv7BackwardV2 = true; wkv7KeepForwardOutputs = true }
+                func arm(_ v3: Bool, _ v2: Bool, _ keep: Bool) -> Double {
+                    wkv7BackwardV3 = v3; wkv7BackwardV2 = v2; wkv7KeepForwardOutputs = keep
+                    defer { wkv7BackwardV3 = true; wkv7BackwardV2 = true; wkv7KeepForwardOutputs = true }
                     return ablated(false, false)
                 }
                 var arms: [String: [Double]] = [:]
                 for _ in 0 ..< 2 {
-                    arms["прежнее ядро, пересчёт", default: []].append(arm(false, false))
-                    arms["новое ядро, пересчёт", default: []].append(arm(true, false))
-                    arms["новое ядро, выходы держатся", default: []].append(arm(true, true))
+                    arms["прежнее ядро, пересчёт", default: []].append(arm(false, false, false))
+                    arms["v2, пересчёт", default: []].append(arm(false, true, false))
+                    arms["v2, выходы держатся", default: []].append(arm(false, true, true))
+                    arms["v3, выходы держатся", default: []].append(arm(true, true, true))
                 }
                 print("  ядра WKV (T=\(T), чекпоинт \(ckpt ? "да" : "нет")): " + arms.sorted { $0.key > $1.key }.map {
                     "\($0.key) " + $0.value.map { String(format: "%.0f", $0) }.joined(separator: " / ") + " мс"
@@ -202,15 +203,18 @@ func trainMicro(_ T: Int, D: Int = 2048, layers: Int = 24) {
     let vg = valueAndGrad({ (ins: [MLXArray]) -> [MLXArray] in
         [wkv7Train(ins[0], ins[1], ins[2], ins[3], ins[4], ins[5]).sum()]
     }, argumentNumbers: [0, 1, 2, 3, 4, 5])
-    func both(_ v2: Bool, _ keep: Bool) -> Double {
-        wkv7BackwardV2 = v2; wkv7KeepForwardOutputs = keep
-        defer { wkv7BackwardV2 = true; wkv7KeepForwardOutputs = true }
+    func both(_ v2: Bool, _ keep: Bool, v3: Bool = false) -> Double {
+        wkv7BackwardV2 = v2; wkv7KeepForwardOutputs = keep; wkv7BackwardV3 = v3
+        defer { wkv7BackwardV2 = true; wkv7KeepForwardOutputs = true; wkv7BackwardV3 = true }
         return time { (0 ..< layers).flatMap { vg([r + Float($0) * 1e-6, w, k, v, a, b]).1 } }
     }
-    let old = both(false, false), v2 = both(true, false), keep = both(true, true), old2 = both(false, false)
+    let old = both(false, false), v2 = both(true, false), keep = both(true, true)
+    let v3 = both(true, true, v3: true), keep2 = both(true, true), v3b = both(true, true, v3: true)
+    let old2 = both(false, false)
     print(String(format: "T=%d WKV x%d: прямое замороженное %.0f мс | обучаемое прямое %.0f | прямое + обратное: "
-                 + "прежнее ядро с пересчётом %.0f / %.0f, новое ядро с пересчётом %.0f, новое без пересчёта %.0f",
-                 T, layers, seq, trF, old, old2, v2, keep))
+                 + "прежнее ядро с пересчётом %.0f / %.0f, v2 с пересчётом %.0f, v2 без пересчёта %.0f / %.0f, "
+                 + "v3 без пересчёта %.0f / %.0f",
+                 T, layers, seq, trF, old, old2, v2, keep, keep2, v3, v3b))
 
     let n = 6 * layers
     for (name, dt) in [("fp16", DType.float16), ("bf16", .bfloat16), ("fp32", .float32)] {

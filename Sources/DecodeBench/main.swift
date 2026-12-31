@@ -147,6 +147,8 @@ struct Args {
     var sparseValueBench: Double? = nil
     /// Шаг QLoRA над базой из .rwkvq: время и память по длинам (TrainBench.swift).
     var trainBench: String? = nil
+    var trainTextAB: String? = nil
+    var tta = TrainTextABOptions()
     var tb = TrainBenchOptions()
     var tbMicro: Int? = nil
 }
@@ -211,6 +213,14 @@ func parseArgs() -> Args {
         case "--skip-cmix-key": a.skipCmixKey = true       // абляция: up-проекция cmix на декоде → нули
         case "--skip-cmix-value": a.skipCmixValue = true   // абляция: down-проекция cmix на декоде → нули
         case "--train-bench": a.trainBench = it.next()
+        case "--train-text-ab": a.trainTextAB = it.next()
+        case "--tta-train": a.tta.train = it.next() ?? a.tta.train
+        case "--tta-eval": a.tta.eval = it.next() ?? a.tta.eval
+        case "--tta-out": a.tta.out = it.next() ?? a.tta.out
+        case "--tta-v3": a.tta.v3 = (it.next() ?? "1") != "0"
+        case "--tta-seed": a.tta.seed = UInt64(it.next() ?? "") ?? a.tta.seed
+        case "--tta-steps": a.tta.steps = Int(it.next() ?? "") ?? a.tta.steps
+        case "--tta-t": a.tta.T = Int(it.next() ?? "") ?? a.tta.T
         case "--tb-profile": a.tb.profile = true
         case "--tb-seq": a.tb.sequential = true
         case "--tb-no-forward": a.tb.forward = false
@@ -1224,6 +1234,10 @@ func shortBench(_ path: String, _ args: Args) throws {
 
 if let T = args.tbMicro {
     trainMicro(T)
+    exit(0)
+}
+if let path = args.trainTextAB {
+    try trainTextAB(path, vocab: args.vocab, args.tta)
     exit(0)
 }
 if let path = args.trainBench {
