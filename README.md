@@ -89,7 +89,7 @@ Swift Package Manager:
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/RafaelUI/SwiftRWKV", from: "0.5.0"),
+    .package(url: "https://github.com/RafaelUI/SwiftRWKV", from: "0.5.1"),
 ],
 targets: [
     .target(name: "YourApp", dependencies: [
@@ -107,8 +107,21 @@ Or in Xcode: **File → Add Package Dependencies…** → paste the repo URL.
 CI builds the library, executables and tests on a clean machine with Xcode 26.3
 (Swift 6.2); development is on newer Xcode. Tests need Apple Silicon with Metal.
 
-The latest tag is `0.5.0`. Two changes of default arithmetic and one of decode
-speed — each with a switch back:
+The latest tag is `0.5.1`: **the backward WKV kernel of training is v3**
+(`wkv7BackwardV3`, a port of rwkv-metal 0.5.1). A column of the state is split
+across 4 lanes of one SIMD group, with `simd_shuffle_xor` reductions, instead of
+one thread holding three 64-float arrays, which spilled registers. The
+differentiable WKV, forward and backward, over 24 layers at the 1.5B shape:
+229 → 105 ms at T 512, 936 → 405 ms at T 2048 (M4 Air, release, arms
+alternating in one process). A whole QLoRA step of 1.5B at T 512 gains 3.7 %
+(the backward pass of the projections is now most of it), LoRA on text 2–3 %;
+held-out loss is the same (two seeds, equal within 0.001). Only the summation
+order changes — 1–2e-7 against v2. The forward kernel is unchanged on purpose:
+the training pass stays bit-identical to the frozen one, which the state cache
+relies on. Inference is not affected. `wkv7BackwardV3 = false` restores v2.
+
+`0.5.0` brought two changes of default arithmetic and one of decode speed —
+each with a switch back:
 
 - **The WKV decay `w` is computed in float32** (`wkvDecay = .inKernel`), as
   the official kernel and rwkv-metal 0.5.0 do; before, it was rounded to the
